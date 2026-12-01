@@ -1,0 +1,24 @@
+{
+  "product": "RL center",
+  "note": "These are the owner-supplied files. Do not redraw, recolor, or replace them.",
+  "logo": "assets/branding/logo/RL_center_main_logo.png",
+  "wallpaper": "assets/branding/wallpaper/RL_center_corporate_wallpaper_1920x1080.png",
+  "source": {
+    "logo": "assets/branding/source/USER_PROVIDED_MAIN_LOGO.png",
+    "wallpaper": "assets/branding/source/USER_PROVIDED_CORPORATE_WALLPAPER.png"
+  },
+  "apps": {
+    "home": "assets/branding/apps/home.png",
+    "squadManagement": "assets/branding/apps/squad_management.png",
+    "twitterNewsFeed": "assets/branding/apps/social_feed.png",
+    "teamChats": "assets/branding/apps/team_chats.png",
+    "boardOfExecutives": "assets/branding/apps/board_of_executives.png",
+    "banking": "assets/branding/apps/banking.png",
+    "setup": "assets/branding/apps/setup.png"
+  },
+  "leagueMarks": {
+    "rlcs": "assets/branding/league_marks/RLCS_user_supplied_art.png",
+    "crl": "assets/branding/league_marks/CRL_user_supplied_art.png",
+    "rights": "User-supplied artwork for this design. Not evidence of a license to distribute the trademarks publicly."
+  }
+}

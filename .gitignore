@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-electron/
+*.log
+.DS_Store
+.user-data/
+apps/desktop/dist/
+apps/desktop/dist-electron/
+coverage/
+*.tsbuildinfo

@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "baseUrl": "../..",
+    "paths": {
+      "@rl-center/domain": ["packages/domain/src/index.ts"]
+    }
+  },
+  "include": ["src"]
+}

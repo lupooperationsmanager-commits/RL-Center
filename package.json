@@ -1,0 +1,22 @@
+{
+  "name": "rl-center",
+  "private": true,
+  "version": "0.1.0",
+  "description": "RL center — Windows Rocket League career manager",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @rl-center/desktop",
+    "start": "npm run start -w @rl-center/desktop",
+    "build": "npm run build -w @rl-center/desktop",
+    "typecheck": "tsc -p packages/domain/tsconfig.json --noEmit && tsc -p packages/database/tsconfig.json --noEmit && tsc -p apps/desktop/tsconfig.json --noEmit && tsc -p apps/desktop/tsconfig.electron.json --noEmit",
+    "test": "vitest run",
+    "capture": "npm run build -w @rl-center/desktop && node scripts/capture-screens.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "vitest": "^3.2.4"
+  }
+}

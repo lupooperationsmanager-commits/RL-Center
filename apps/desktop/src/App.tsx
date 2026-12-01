@@ -1,0 +1,191 @@
+import { useCallback, useEffect, useState } from 'react'
+import { initialMenuFocus, menuAction, moveMenuFocus, type MenuFocus } from '@rl-center/domain'
+import { api, type Bootstrap, type Career } from './api'
+import type { DesktopAppId } from './branding'
+import { CreateCareerScreen } from './screens/CreateCareerScreen'
+import { DesktopScreen } from './screens/DesktopScreen'
+import { EditorScreen } from './screens/EditorScreen'
+import { JoinCareerScreen } from './screens/JoinCareerScreen'
+import { MainMenuScreen } from './screens/MainMenuScreen'
+import { SetupScreen } from './screens/SetupScreen'
+import { SignInScreen } from './screens/SignInScreen'
+import { WelcomeScreen } from './screens/WelcomeScreen'
+
+type Screen =
+  | { id: 'welcome' }
+  | { id: 'menu' }
+  | { id: 'create' }
+  | { id: 'join' }
+  | { id: 'editor' }
+  | { id: 'setup' }
+  | { id: 'signin'; careerId: string }
+  | { id: 'desktop'; careerId: string; app: DesktopAppId | null }
+  | { id: 'quit' }
+
+const APP_IDS = new Set<DesktopAppId>(['home', 'squad', 'news', 'chats', 'board', 'bank', 'setup'])
+
+export function App() {
+  const [screen, setScreen] = useState<Screen>({ id: 'welcome' })
+  const [boot, setBoot] = useState<Bootstrap | null>(null)
+  const [careers, setCareers] = useState<Career[]>([])
+  const [focus, setFocus] = useState<MenuFocus>(initialMenuFocus())
+  const [error, setError] = useState<string | null>(null)
+
+  const refresh = useCallback(async () => {
+    const next = await api().listCareers()
+    setCareers(next)
+    return next
+  }, [])
+
+  useEffect(() => {
+    if (!window.rlCenter) {
+      setError('Open RL center in Electron. This page has no career database.')
+      return
+    }
+    void api()
+      .bootstrap()
+      .then(setBoot)
+      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Startup failed.'))
+    void refresh().catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Saves could not be read.'))
+  }, [refresh])
+
+  useEffect(() => {
+    window.__rlCenterTest = {
+      go(target) {
+        if (target === 'welcome') setScreen({ id: 'welcome' })
+        if (target === 'menu') setScreen({ id: 'menu' })
+        if (target === 'create') setScreen({ id: 'create' })
+        if (target === 'join') setScreen({ id: 'join' })
+        if (target === 'editor') setScreen({ id: 'editor' })
+        if (target === 'setup') setScreen({ id: 'setup' })
+      },
+      async createSampleCareer() {
+        const career = await api().createCareer({
+          name: 'Gentle Mates',
+          role: 'road_to_champion',
+          characterName: 'Lupo',
+          country: 'France',
+          sheet: '2027 RLCS Kickoff',
+          teamId: 'rlcs:gentle-mates',
+          seriesLength: 'shortened',
+          difficulty: 'professional',
+          startingRating: 60,
+        })
+        await refresh()
+        return career.id
+      },
+      openCareer(careerId) {
+        setScreen({ id: 'desktop', careerId, app: null })
+      },
+      openApp(app) {
+        if (!APP_IDS.has(app as DesktopAppId)) return
+        setScreen((current) =>
+          current.id === 'desktop' ? { ...current, app: app as DesktopAppId } : current,
+        )
+      },
+    }
+  }, [refresh])
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      if (screen.id === 'welcome') {
+        event.preventDefault()
+        setScreen({ id: 'menu' })
+        return
+      }
+      if (screen.id === 'quit') {
+        if (event.key === 'Escape') setScreen({ id: 'menu' })
+        if (event.key === 'Enter') void api().quit()
+        return
+      }
+      if (screen.id !== 'menu') return
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault()
+        setFocus((current) => moveMenuFocus(current, event.key))
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        choose(menuAction(focus))
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setScreen({ id: 'quit' })
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [screen, focus])
+
+  function choose(action: 'create' | 'join' | 'editor' | 'setup' | 'exit') {
+    if (action === 'exit') setScreen({ id: 'quit' })
+    else setScreen({ id: action })
+  }
+
+  function openCareer(career: Career) {
+    setScreen({ id: 'signin', careerId: career.id })
+  }
+
+  const selected = screen.id === 'signin' || screen.id === 'desktop' ? careers.find((career) => career.id === screen.careerId) ?? null : null
+
+  return (
+    <>
+      {error ? <p className="error">{error}</p> : null}
+      {screen.id === 'welcome' ? <WelcomeScreen onStart={() => setScreen({ id: 'menu' })} /> : null}
+      {screen.id === 'menu' ? (
+        <MainMenuScreen focus={focus} saveCount={careers.length} onChoose={choose} onFocus={setFocus} />
+      ) : null}
+      {screen.id === 'create' && boot ? (
+        <CreateCareerScreen
+          rosters={boot.rosters}
+          onBack={() => setScreen({ id: 'menu' })}
+          onCreated={(career) => {
+            setCareers((current) => [career, ...current.filter((item) => item.id !== career.id)])
+            setScreen({ id: 'signin', careerId: career.id })
+          }}
+        />
+      ) : null}
+      {screen.id === 'join' ? (
+        <JoinCareerScreen
+          careers={careers}
+          onBack={() => setScreen({ id: 'menu' })}
+          onOpen={openCareer}
+          onDeleted={() => void refresh()}
+        />
+      ) : null}
+      {screen.id === 'editor' ? (
+        <EditorScreen careers={careers} onBack={() => setScreen({ id: 'menu' })} onChanged={() => void refresh()} />
+      ) : null}
+      {screen.id === 'setup' && boot ? <SetupScreen userData={boot.userData} onBack={() => setScreen({ id: 'menu' })} /> : null}
+      {screen.id === 'signin' && selected ? (
+        <SignInScreen
+          career={selected}
+          onBack={() => setScreen({ id: 'menu' })}
+          onEnter={() => setScreen({ id: 'desktop', careerId: selected.id, app: null })}
+        />
+      ) : null}
+      {screen.id === 'desktop' && boot ? (
+        <DesktopScreen
+          careerId={screen.careerId}
+          initialApp={screen.app}
+          userData={boot.userData}
+          onExit={() => setScreen({ id: 'menu' })}
+        />
+      ) : null}
+      {screen.id === 'quit' ? (
+        <div className="modal-back">
+          <div className="modal" role="dialog" aria-labelledby="quit-title">
+            <h2 id="quit-title">Quit RL center?</h2>
+            <p>Saved careers stay in the RL center data folder.</p>
+            <button type="button" className="primary" onClick={() => void api().quit()}>
+              Quit
+            </button>
+            <button type="button" className="ghost" onClick={() => setScreen({ id: 'menu' })}>
+              Stay
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </>
+  )
+}
