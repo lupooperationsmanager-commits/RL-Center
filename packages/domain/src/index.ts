@@ -348,6 +348,29 @@ export function canSpendClubMoney(role: CareerRole): boolean {
   return role === 'general_manager' || role === 'gm_player'
 }
 
+export function canOfferContract(role: CareerRole): boolean {
+  return role === 'general_manager' || role === 'gm_player'
+}
+
+/** Monthly ask in USD cents. It is an RL center negotiation figure, not a published salary. */
+export function expectedMonthlyCents(ovr: number, potential: number): number {
+  return Math.max(0, Math.round(ovr) * 15_000 + Math.round(potential) * 5_000)
+}
+
+export function judgeOffer(askCents: number, offerCents: number): 'accept' | 'counter' | 'reject' {
+  if (offerCents >= Math.round(askCents * 0.92)) return 'accept'
+  if (offerCents >= Math.round(askCents * 0.75)) return 'counter'
+  return 'reject'
+}
+
+export function addMonths(isoDate: string, months: number): string {
+  const [year, month, day] = isoDate.split('-').map(Number)
+  const cursor = new Date(Date.UTC(year, month - 1 + months, 1))
+  const lastDay = new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1, 0)).getUTCDate()
+  const clamped = new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth(), Math.min(day, lastDay)))
+  return clamped.toISOString().slice(0, 10)
+}
+
 export function canEditPersonRating(role: CareerRole, isCreated: boolean): boolean {
   if (role === 'road_to_champion') return isCreated
   return canEditLineup(role)

@@ -42,7 +42,7 @@ export type Career = {
 export type Person = {
   id: string
   careerId: string
-  kind: 'imported' | 'created'
+  kind: 'imported' | 'created' | 'staff'
   displayName: string
   country: string | null
   starterSlot: number | null
@@ -70,6 +70,69 @@ export type Fixture = {
   status: 'scheduled' | 'simulated'
   yourScore: number | null
   opponentScore: number | null
+  opponentPlayers?: string[]
+}
+
+export type ContractTerms = {
+  months: number
+  monthlySalaryCents: number
+  signingBonusCents: number
+  transferFeeCents: number
+  performanceBonusCents: number
+  championshipBonusCents: number
+}
+
+export type ContractRecord = {
+  id: string
+  careerId: string
+  personId: string
+  personName: string
+  status: string
+  negotiationStatus: string
+  startOn: string
+  endOn: string
+  months: number
+  monthlySalaryCents: number
+  signingBonusCents: number
+  transferFeeCents: number
+  performanceBonusCents: number
+  championshipBonusCents: number
+  counterMonthlyCents: number | null
+  createdOn: string
+}
+
+export type PaymentRecord = {
+  id: string
+  contractId: string
+  personId: string
+  personName: string
+  kind: string
+  dueOn: string | null
+  amountCents: number
+  status: string
+}
+
+export type StandingRecord = {
+  teamId: string
+  teamName: string
+  played: number
+  wins: number
+  draws: number
+  losses: number
+  goalsFor: number
+  goalsAgainst: number
+  points: number
+  provenance: string
+}
+
+export type BoardDecision = {
+  id: string
+  kind: string
+  status: string
+  amountCents: number
+  note: string
+  createdOn: string
+  decidedOn: string | null
 }
 
 export type Notice = {
@@ -131,6 +194,17 @@ export type RlCenterApi = {
   listFixtures: (id: string) => Promise<Fixture[]>
   simulateFixture: (id: string) => Promise<Fixture>
   listNotices: (id: string) => Promise<Notice[]>
+  listContracts: (id: string) => Promise<ContractRecord[]>
+  offerContract: (careerId: string, personId: string, terms: ContractTerms) => Promise<ContractRecord>
+  requestOwnContract: (id: string) => Promise<ContractRecord>
+  respondToContract: (careerId: string, contractId: string, action: 'accept' | 'reject' | 'counter', monthlyCents?: number) => Promise<ContractRecord>
+  releaseContract: (careerId: string, contractId: string) => Promise<ContractRecord>
+  renewContract: (careerId: string, contractId: string, terms: ContractTerms) => Promise<ContractRecord>
+  hireStaff: (careerId: string, name: string) => Promise<Person>
+  listPayments: (id: string) => Promise<PaymentRecord[]>
+  listStandings: (id: string) => Promise<StandingRecord[]>
+  listDecisions: (id: string) => Promise<BoardDecision[]>
+  askCeo: (id: string, kind: 'budget' | 'cash_injection', amountCents: number) => Promise<BoardDecision>
   getSettings: () => Promise<{ launcher: string }>
   setLauncher: (launcher: string) => Promise<{ launcher: string }>
   quit: () => Promise<void>
@@ -141,6 +215,7 @@ export type TestHook = {
   createSampleCareer: () => Promise<string>
   openCareer: (careerId: string) => void
   openApp: (app: string) => void
+  openBankDemo: () => Promise<void>
 }
 
 declare global {

@@ -83,6 +83,34 @@ export function App() {
           current.id === 'desktop' ? { ...current, app: app as DesktopAppId } : current,
         )
       },
+      async openBankDemo() {
+        const career = await api().createCareer({
+          name: 'Payroll',
+          role: 'general_manager',
+          characterName: 'Lupo',
+          country: 'France',
+          sheet: '2027 RLCS Kickoff',
+          teamId: 'rlcs:gentle-mates',
+          seriesLength: 'shortened',
+          difficulty: 'professional',
+          startingRating: null,
+        })
+        const people = await api().listPeople(career.id)
+        const zen = people.find((person) => person.displayName === 'zen')
+        if (!zen) throw new Error('zen was not in the saved roster.')
+        await api().offerContract(career.id, zen.id, {
+          months: 6,
+          monthlySalaryCents: 5_000_000,
+          signingBonusCents: 500_000,
+          transferFeeCents: 400_000,
+          performanceBonusCents: 100_000,
+          championshipBonusCents: 250_000,
+        })
+        await api().advanceDay(career.id)
+        await api().simulateFixture(career.id)
+        await refresh()
+        setScreen({ id: 'desktop', careerId: career.id, app: 'bank' })
+      },
     }
   }, [refresh])
 
