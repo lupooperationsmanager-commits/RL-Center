@@ -1,0 +1,21 @@
+# Paste this into Cursor Project (RL Career Hub ONLY)
+
+I have provided the COMPLETE RL Career Hub guide, 2026/2027 roster and creators workbook, reference game-engine code, portrait/photo research, and a manifest for four owner-supplied computer-art pictures. **This is RL Career Hub, not RL center.**
+
+YOU MUST FIRST OPEN THE ACTUAL EDITABLE SOURCE OF ORIGINAL `RLCareerHub-Setup-0.2.0-beta.35`, trace its engine, original UI, saved-career schema, bots and installer, record baseline tests/screenshots and make a backup. A packaged obfuscated binary is not a working source checkout. Do not generate a new unrelated app or copy the standalone reference code over existing code.
+
+**IMPLEMENT ONLY PHASE 1 NOW. The later roadmap is documentation, NOT permission to work on everything at once.**
+
+A. RATINGS: make all actual player ratings and the 24 relevant attributes validate integer 0-100 inclusive. Keep missing separate from zero; migrate existing 99s without changes. Update UI, imports, simulation, player card, scouting and supported bot integration. A 99/99/95 team must be strongly favored vs 85/85/85 at equal chemistry. Run 10,000+ seeded production simulation games and attach odds/intervals; preserve credible upset variance.
+
+B. TEAM CHEMISTRY: introduce stable-ID pairwise 0-100 familiarity, shared games/minutes, training, diminishing returns, reuniting pairs, trio average and real effects on team passing, rotation, coverage and simulation win odds. Use authoritative exactly-once event keys. Prevent benched players, duplicated match results and season rollback from crediting chemistry incorrectly. Persist and migrate careers atomically with backups.
+
+C. REPLACE OLD PLAYER PLAYSTYLES: only these seven are selectable: Mechanical Anchor, Physical Playmaker, Speed Demon, Control Freak, Complete Carry, Suffocator and Midfield General. Implement distinct weighted tactical behaviors connected to actual ability and legal game state, not just descriptions. Preserve old style identifier for save migration, but remove old style choices from new-player and editor UI. Do NOT delete `engine/season-styles.js`; that is tournament/event presentation. Respect that opaque RLBot community models may not expose style controls.
+
+DO NOT CHANGE THESE IN PHASE 1: original Hub branding/main-menu visuals, user-data identity, app name, logo files, historical roster data, finance/Banking, new downloads, LAN, auto-update or Windows installer. No screenshots of newly invented menus. Show original Hub screen with focused new rating/chemistry/style fields.
+
+The new four owner images are queued for an **authorized later asset phase**: image1 = in-career computer app logos, image2 = in-career PC wallpaper, image3 = RLCS competition logo, image4 = CRL competition logo. Maintain exactly this order. Do not invent or replace owner art. Place exact files from chat into the paths in `assets/asset_manifest.json` when approved. They are not in the ZIP because their original bytes were not accessible here.
+
+The player workbook contains 2026 RLCS, 2027 PRESEASON RLCS, 2026 CRL and creator candidates. 2027 CRL results are not available yet. Portrait filename matches are unverified. Import the roster research in a later phase only after source, identity and usage-rights review. Do not overwrite any saved OVR with external fan-made OVR.
+
+FIRST RETURN: an exact actual source file inventory and 3-part Phase 1 patch plan, baseline saved-career backup/restore method, and test matrix. THEN make those small source changes, run tests, show actual Electron/screenshots and source diffs, list Windows live tests not done, and **STOP** for my approval. Do not start Phase 2 until I say so.
