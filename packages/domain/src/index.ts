@@ -188,6 +188,203 @@ export function formatMoney(cents: number): string {
   return `${sign}$${dollars.toLocaleString('en-US')}.${String(remainder).padStart(2, '0')}`
 }
 
+export const ATTRIBUTE_KEYS = [
+  'shooting_accuracy',
+  'shot_power',
+  'aerial_control',
+  'aerial_accuracy',
+  'ground_control',
+  'dribbling',
+  'flicks',
+  'first_touch',
+  'passing',
+  'vision',
+  'positioning',
+  'rotations',
+  'challenge_timing',
+  'fifty_fifties',
+  'defense',
+  'saves',
+  'backboard_defense',
+  'boost_efficiency',
+  'boost_pathing',
+  'recoveries',
+  'speed',
+  'consistency',
+  'decision_making',
+  'clutch',
+] as const
+
+export type AttributeKey = (typeof ATTRIBUTE_KEYS)[number]
+
+export const ATTRIBUTE_LABEL: Record<AttributeKey, string> = {
+  shooting_accuracy: 'Shooting accuracy',
+  shot_power: 'Shot power',
+  aerial_control: 'Aerial control',
+  aerial_accuracy: 'Aerial accuracy',
+  ground_control: 'Ground control',
+  dribbling: 'Dribbling',
+  flicks: 'Flicks',
+  first_touch: 'First touch',
+  passing: 'Passing',
+  vision: 'Vision',
+  positioning: 'Positioning',
+  rotations: 'Rotations',
+  challenge_timing: 'Challenge timing',
+  fifty_fifties: '50/50s',
+  defense: 'Defense',
+  saves: 'Saves',
+  backboard_defense: 'Backboard defense',
+  boost_efficiency: 'Boost efficiency',
+  boost_pathing: 'Boost pathing',
+  recoveries: 'Recoveries',
+  speed: 'Speed',
+  consistency: 'Consistency',
+  decision_making: 'Decision-making',
+  clutch: 'Clutch',
+}
+
+export const PLAYSTYLES = [
+  'striker',
+  'playmaker',
+  'mechanical',
+  'defensive_anchor',
+  'support',
+  'balanced',
+  'aggressive_challenger',
+] as const
+
+export type PlayStyle = (typeof PLAYSTYLES)[number]
+
+export const PLAYSTYLE_LABEL: Record<PlayStyle, string> = {
+  striker: 'Striker',
+  playmaker: 'Playmaker',
+  mechanical: 'Mechanical',
+  defensive_anchor: 'Defensive Anchor',
+  support: 'Support',
+  balanced: 'Balanced',
+  aggressive_challenger: 'Aggressive Challenger',
+}
+
+export const RATING_PROVENANCE_LABEL = 'RL center estimate — not an official Rocket League rating'
+
+const COMPLEMENT: Record<PlayStyle, PlayStyle[]> = {
+  striker: ['playmaker', 'support'],
+  playmaker: ['striker', 'defensive_anchor'],
+  mechanical: ['support', 'balanced'],
+  defensive_anchor: ['striker', 'playmaker'],
+  support: ['striker', 'mechanical'],
+  balanced: ['support', 'mechanical'],
+  aggressive_challenger: ['defensive_anchor', 'playmaker'],
+}
+
+export function hashName(name: string): number {
+  let hash = 2166136261
+  for (const char of name) {
+    hash ^= char.charCodeAt(0)
+    hash = Math.imul(hash, 16777619)
+  }
+  return hash >>> 0
+}
+
+export function clampRating(value: number): number {
+  return Math.max(0, Math.min(100, Math.round(value)))
+}
+
+/** Unofficial game seed. Same name always returns the same estimate. */
+export function estimateOvr(name: string): number {
+  return 78 + (hashName(name) % 15)
+}
+
+export function estimatePotential(name: string, ovr: number): number {
+  return clampRating(Math.max(ovr, ovr + 2 + (hashName(`${name}:pot`) % 5)))
+}
+
+export function estimatePlaystyle(name: string): PlayStyle {
+  return PLAYSTYLES[hashName(`${name}:style`) % PLAYSTYLES.length]
+}
+
+export function attributesAround(name: string, ovr: number): Record<AttributeKey, number> {
+  const hash = hashName(name)
+  const attributes = {} as Record<AttributeKey, number>
+  ATTRIBUTE_KEYS.forEach((key, index) => {
+    const swing = ((hash >> (index % 24)) & 7) - 3
+    attributes[key] = clampRating(ovr + swing)
+  })
+  return attributes
+}
+
+export function shiftAttributes(
+  attributes: Record<AttributeKey, number>,
+  delta: number,
+): Record<AttributeKey, number> {
+  const next = {} as Record<AttributeKey, number>
+  for (const key of ATTRIBUTE_KEYS) next[key] = clampRating(attributes[key] + delta)
+  return next
+}
+
+export function pairChemistry(left: PlayStyle, right: PlayStyle): number {
+  if (left === right) return 74
+  if (COMPLEMENT[left].includes(right) || COMPLEMENT[right].includes(left)) return 86
+  return 61
+}
+
+export function teamChemistry(styles: PlayStyle[]): number | null {
+  if (styles.length < 2) return null
+  const scores: number[] = []
+  for (let index = 0; index < styles.length; index += 1) {
+    for (let other = index + 1; other < styles.length; other += 1) {
+      scores.push(pairChemistry(styles[index], styles[other]))
+    }
+  }
+  return Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length)
+}
+
+export function canEditLineup(role: CareerRole): boolean {
+  return role === 'general_manager' || role === 'head_coach' || role === 'gm_player'
+}
+
+export function canSpendClubMoney(role: CareerRole): boolean {
+  return role === 'general_manager' || role === 'gm_player'
+}
+
+export function canEditPersonRating(role: CareerRole, isCreated: boolean): boolean {
+  if (role === 'road_to_champion') return isCreated
+  return canEditLineup(role)
+}
+
+export function canUploadPortrait(role: CareerRole, isCreated: boolean): boolean {
+  if (role === 'road_to_champion') return isCreated
+  return role === 'general_manager' || role === 'head_coach' || role === 'gm_player'
+}
+
+export function sniffImage(bytes: Uint8Array): 'png' | 'jpg' | 'webp' | null {
+  if (bytes.length < 12 || bytes.length > 2_000_000) return null
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'png'
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpg'
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'webp'
+  }
+  return null
+}
+
+export function simulateScore(yourOvr: number, opponentOvr: number, seed: string): { yours: number; opponent: number } {
+  const hash = hashName(seed)
+  const margin = Math.round((yourOvr - opponentOvr) / 12)
+  const yours = clampRating(2 + margin + (hash % 3))
+  const opponent = clampRating(2 - margin + ((hash >> 3) % 3))
+  return { yours: Math.min(7, yours), opponent: Math.min(7, opponent) }
+}
+
 export const COUNTRIES = [
   'Argentina',
   'Australia',

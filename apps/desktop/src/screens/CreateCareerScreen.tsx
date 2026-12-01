@@ -8,6 +8,7 @@ import {
   SERIES_LENGTHS,
   STARTING_TEAM_CASH_CENTS,
   STARTING_TRANSFER_BUDGET_CENTS,
+  estimateOvr,
   formatMoney,
   isPlayerRole,
   type CareerRole,
@@ -141,10 +142,12 @@ export function CreateCareerScreen({
             >
               <span>
                 <h2>Management career</h2>
-                <p>
-                  Run the club as a general manager, a head coach, or both a manager and a player. The CEO stays
-                  AI-controlled and is not a role you can take.
-                </p>
+                <p>Run the club. The CEO stays AI-controlled and is not a role you can take.</p>
+                <ul>
+                  <li>General manager: roster and budget requests</li>
+                  <li>Head coach: lineup and development</li>
+                  <li>GM + Player: both, with a separate playing rating</li>
+                </ul>
               </span>
               <img src={rlcsMarkUrl} alt="" />
             </button>
@@ -155,10 +158,12 @@ export function CreateCareerScreen({
             >
               <span>
                 <h2>Road to Champion</h2>
-                <p>
-                  Create your own player, choose a starting rating, join a team, and build a career. This replaces
-                  the old Player Career name.
-                </p>
+                <p>Create your own player, choose a starting rating, and join a team.</p>
+                <ul>
+                  <li>You play. You do not move club cash.</li>
+                  <li>You can upload your own portrait.</li>
+                  <li>Imported players stay on their own roster slots.</li>
+                </ul>
               </span>
               <img src={crlMarkUrl} alt="" />
             </button>
@@ -245,11 +250,11 @@ export function CreateCareerScreen({
                   team.players.map((player) => (
                     <div className="roster-person" key={player}>
                       <span>{player}</span>
-                      <span>Rating not set</span>
+                      <span>Estimate {estimateOvr(player)}</span>
                     </div>
                   ))
                 )}
-                <p className="money-note">Real-player overalls are not filled in. Only a player you create gets a rating you choose.</p>
+                <p className="money-note">Those numbers are RL center estimates, not official Rocket League ratings. Your created player keeps the rating you choose.</p>
               </section>
               <section>
                 <h3>Source status</h3>

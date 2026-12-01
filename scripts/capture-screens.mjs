@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 
 const require = createRequire(import.meta.url)
 const electronPath = require('electron')
-const directory = path.resolve('docs/screenshots/milestone-1')
+const directory = path.resolve('docs/screenshots/squad-upgrade')
 const userData = path.resolve('.user-data/capture')
 rmSync(userData, { recursive: true, force: true })
 mkdirSync(directory, { recursive: true })

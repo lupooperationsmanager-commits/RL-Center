@@ -1,0 +1,428 @@
+import { useMemo, useState } from 'react'
+import {
+  ATTRIBUTE_KEYS,
+  ATTRIBUTE_LABEL,
+  PLAYSTYLE_LABEL,
+  RATING_PROVENANCE_LABEL,
+  canEditLineup,
+  canEditPersonRating,
+  canUploadPortrait,
+  pairChemistry,
+  teamChemistry,
+  type AttributeKey,
+  type PlayStyle,
+} from '@rl-center/domain'
+import type { Career, Fixture, Person } from '../api'
+import { api } from '../api'
+import { crlMarkUrl, rlcsMarkUrl } from '../branding'
+
+const GROUPS: Array<{ title: string; keys: AttributeKey[] }> = [
+  { title: 'Shooting', keys: ['shooting_accuracy', 'shot_power'] },
+  { title: 'Aerial', keys: ['aerial_control', 'aerial_accuracy'] },
+  { title: 'Ground', keys: ['ground_control', 'dribbling', 'flicks', 'first_touch'] },
+  { title: 'Team play', keys: ['passing', 'vision', 'positioning', 'rotations'] },
+  { title: 'Defense', keys: ['challenge_timing', 'fifty_fifties', 'defense', 'saves', 'backboard_defense'] },
+  { title: 'Boost and speed', keys: ['boost_efficiency', 'boost_pathing', 'recoveries', 'speed'] },
+  { title: 'Mental', keys: ['consistency', 'decision_making', 'clutch'] },
+]
+
+type SortKey = 'name' | 'ovr' | 'potential'
+
+export function Portrait({ name, src, size }: { name: string; src: string | null; size: number }) {
+  const initials = name.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'RL'
+  return (
+    <span className="portrait" style={{ width: size, height: size }} data-portrait={src ? 'photo' : 'fallback'}>
+      {src ? <img src={src} alt="" /> : <span aria-hidden="true">{initials}</span>}
+    </span>
+  )
+}
+
+function styleOf(person: Person): PlayStyle {
+  return person.playstyle in PLAYSTYLE_LABEL ? (person.playstyle as PlayStyle) : 'balanced'
+}
+
+function testId(name: string): string {
+  return `player-${name.toLowerCase().replace(/[^a-z0-9]+/g, '')}`
+}
+
+function provenance(person: Person): string {
+  if (person.ratingProvenance === 'user_selected') return 'Chosen at career start. Not an official Rocket League rating.'
+  if (person.ratingProvenance === 'user_edited') return 'Edited in RL center. Not an official Rocket League rating.'
+  return RATING_PROVENANCE_LABEL
+}
+
+export function SquadApp({
+  career,
+  people,
+  fixture,
+  onOpen,
+  onChanged,
+}: {
+  career: Career
+  people: Person[]
+  fixture: Fixture | null
+  onOpen: (personId: string) => void
+  onChanged: () => void
+}) {
+  const [query, setQuery] = useState('')
+  const [sort, setSort] = useState<SortKey>('ovr')
+  const [error, setError] = useState<string | null>(null)
+  const starters = [0, 1, 2].map((slot) => people.find((person) => person.starterSlot === slot) ?? null)
+  const chemistry = teamChemistry(starters.flatMap((person) => (person ? [styleOf(person)] : [])))
+  const bench = people.filter((person) => person.starterSlot === null)
+  const roster = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    return people
+      .filter((person) => person.displayName.toLowerCase().includes(needle))
+      .sort((left, right) => {
+        if (sort === 'name') return left.displayName.localeCompare(right.displayName)
+        if (sort === 'potential') return right.potential - left.potential || left.displayName.localeCompare(right.displayName)
+        return right.ovr - left.ovr || left.displayName.localeCompare(right.displayName)
+      })
+  }, [people, query, sort])
+  const canEdit = canEditLineup(career.role)
+  const mark = career.league === 'CRL' ? crlMarkUrl : rlcsMarkUrl
+
+  async function assign(person: Person, slot: 0 | 1 | 2) {
+    setError(null)
+    try {
+      await api().setStarter(career.id, person.id, slot)
+      onChanged()
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The lineup was not changed.')
+    }
+  }
+
+  return (
+    <div className="squad-layout">
+      <section>
+        <div className="squad-head">
+          <div>
+            <h2>Starting three</h2>
+            <p>Team chemistry {chemistry ?? '—'} · {canEdit ? 'Lineup edits are saved for this role.' : 'This role can view the lineup.'}</p>
+          </div>
+          <img className="mark" src={mark} alt="" />
+        </div>
+        <div className="arena" aria-label="3v3 tactical board">
+          <svg className="arena-lines" viewBox="0 0 640 420" aria-hidden="true">
+            <rect x="24" y="18" width="592" height="384" rx="18" />
+            <path d="M210 18 H430 V78 H210 Z" />
+            <circle cx="320" cy="230" r="54" />
+            <path d="M250 402 H390" />
+          </svg>
+          <div className="starter-row">
+            {starters.map((person, slot) =>
+              person ? (
+                <button key={person.id} type="button" className="lineup-card" onClick={() => onOpen(person.id)}>
+                  <Portrait name={person.displayName} src={person.portraitDataUrl} size={56} />
+                  <strong>{person.displayName}</strong>
+                  <span>OVR {person.ovr}</span>
+                  <span>{PLAYSTYLE_LABEL[styleOf(person)]}</span>
+                </button>
+              ) : (
+                <div key={slot} className="lineup-card is-open">
+                  <strong>Open</strong>
+                  <span>Slot {slot + 1}</span>
+                </div>
+              ),
+            )}
+          </div>
+        </div>
+        <h3>Bench and unassigned</h3>
+        {bench.length === 0 ? <p className="money-note">Every saved player is in the starting three.</p> : null}
+        <div className="bench-row">
+          {bench.map((person) => (
+            <article key={person.id} className="bench-card">
+              <button type="button" className="text-button" onClick={() => onOpen(person.id)}>
+                <Portrait name={person.displayName} src={person.portraitDataUrl} size={48} />
+                <span>
+                  <strong>{person.displayName}</strong>
+                  <small>
+                    OVR {person.ovr} · {person.kind === 'created' ? 'Your player, unassigned' : 'Bench'}
+                  </small>
+                </span>
+              </button>
+              <div className="slot-row">
+                {([0, 1, 2] as const).map((slot) => (
+                  <button key={slot} type="button" disabled={!canEdit} onClick={() => void assign(person, slot)}>
+                    Start {slot + 1}
+                  </button>
+                ))}
+              </div>
+            </article>
+          ))}
+        </div>
+        {error ? <p className="error">{error}</p> : null}
+        {fixture ? (
+          <p className="money-note">
+            Next match {fixture.matchDay} against {fixture.opponentName}.
+            {fixture.status === 'simulated' ? ` Simulated ${fixture.yourScore}-${fixture.opponentScore}.` : ' Still scheduled.'}
+          </p>
+        ) : (
+          <p className="money-note">No fixture is saved for this career.</p>
+        )}
+      </section>
+      <section className="panel">
+        <h2>Squad list</h2>
+        <div className="filter-row">
+          <input className="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search this saved roster" aria-label="Search this saved roster" />
+          <select aria-label="Sort squad" value={sort} onChange={(event) => setSort(event.target.value as SortKey)}>
+            <option value="ovr">RL center OVR</option>
+            <option value="potential">Potential</option>
+            <option value="name">Name</option>
+          </select>
+        </div>
+        {people.length === 0 ? <p>This snapshot has no confirmed players. None were copied into the save.</p> : null}
+        {roster.map((person) => (
+          <button key={person.id} type="button" className="roster-person roster-hit" data-testid={testId(person.displayName)} onClick={() => onOpen(person.id)}>
+            <span className="roster-id">
+              <Portrait name={person.displayName} src={person.portraitDataUrl} size={44} />
+              <span>
+                <strong>{person.displayName}</strong>
+                <small>
+                  {PLAYSTYLE_LABEL[styleOf(person)]} · {person.country ?? 'Nationality not in the source snapshot'}
+                </small>
+              </span>
+            </span>
+            <span>OVR {person.ovr}</span>
+          </button>
+        ))}
+        <p className="money-note">{RATING_PROVENANCE_LABEL}. Your created player is stored as a separate person and does not replace an imported name.</p>
+      </section>
+    </div>
+  )
+}
+
+export function PlayerProfile({
+  career,
+  person,
+  people,
+  onClose,
+  onChanged,
+}: {
+  career: Career
+  person: Person
+  people: Person[]
+  onClose: () => void
+  onChanged: (person: Person) => void
+}) {
+  const [tab, setTab] = useState<'overview' | 'attributes' | 'stats' | 'chemistry' | 'contract'>('overview')
+  const [compareId, setCompareId] = useState('')
+  const [ovr, setOvr] = useState(String(person.ovr))
+  const [error, setError] = useState<string | null>(null)
+  const style = styleOf(person)
+  const others = people.filter((item) => item.id !== person.id)
+  const compare = people.find((item) => item.id === compareId) ?? null
+  const canRate = canEditPersonRating(career.role, person.kind === 'created')
+  const canPhoto = canUploadPortrait(career.role, person.kind === 'created')
+  const canLineup = canEditLineup(career.role)
+  const mark = career.league === 'CRL' ? crlMarkUrl : rlcsMarkUrl
+
+  async function saveOvr() {
+    setError(null)
+    try {
+      const next = await api().setOvr(career.id, person.id, Number(ovr))
+      onChanged(next)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The rating was not saved.')
+    }
+  }
+
+  async function upload(file: File | undefined) {
+    if (!file) return
+    setError(null)
+    try {
+      const encoded = await file.arrayBuffer()
+      const bytes = new Uint8Array(encoded)
+      let binary = ''
+      bytes.forEach((value) => {
+        binary += String.fromCharCode(value)
+      })
+      const next = await api().setPortrait(career.id, person.id, btoa(binary))
+      onChanged(next)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The photo was not saved.')
+    }
+  }
+
+  async function assign(slot: 0 | 1 | 2) {
+    setError(null)
+    try {
+      const next = await api().setStarter(career.id, person.id, slot)
+      onChanged(next)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The lineup was not changed.')
+    }
+  }
+
+  return (
+    <section className="profile" aria-label={`${person.displayName} profile`}>
+      <div className="profile-hero">
+        <Portrait name={person.displayName} src={person.portraitDataUrl} size={128} />
+        <div>
+          <p className="crumb">SQUAD / {person.displayName}</p>
+          <h2>{person.displayName}</h2>
+          <p>
+            {person.kind === 'created' ? 'Created player' : 'Imported roster'} · {PLAYSTYLE_LABEL[style]} ·{' '}
+            {person.starterSlot === null ? 'Unassigned' : `Starter ${person.starterSlot + 1}`}
+          </p>
+          <p className="ovr-line">
+            <strong>{person.ovr}</strong>
+            <span>RL center OVR</span>
+            <strong>{person.potential}</strong>
+            <span>Potential</span>
+          </p>
+          <p className="money-note">{provenance(person)}</p>
+          <p className="money-note">{person.country ?? 'Nationality is not in the source snapshot.'} Age is not in the source snapshot.</p>
+        </div>
+        <img className="mark" src={mark} alt="" />
+      </div>
+      <div className="tabs" role="tablist">
+        {(
+          [
+            ['overview', 'Overview'],
+            ['attributes', 'Attributes'],
+            ['stats', 'Season stats'],
+            ['chemistry', 'Chemistry'],
+            ['contract', 'Contract and car'],
+          ] as const
+        ).map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} aria-pressed={tab === id} onClick={() => setTab(id)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === 'overview' ? (
+        <div className="profile-grid">
+          <div>
+            <h3>Shooting accuracy</h3>
+            <div className="bar"><span style={{ width: `${person.attributes.shooting_accuracy ?? 0}%` }} /></div>
+            <p>{person.attributes.shooting_accuracy ?? 0}</p>
+            <p>Games {person.games} · Goals {person.goals} · Assists {person.assists} · Saves {person.saves}</p>
+            <p className="money-note">
+              {person.kind === 'created'
+                ? `${person.displayName} was created for this career and was not written over an imported roster slot.`
+                : `${person.displayName} was copied from the ${career.sheet} snapshot for ${career.teamName}.`}
+            </p>
+          </div>
+          <div>
+            <label htmlFor="compare">Compare</label>
+            <select id="compare" value={compareId} onChange={(event) => setCompareId(event.target.value)}>
+              <option value="">Choose a teammate</option>
+              {others.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.displayName}
+                </option>
+              ))}
+            </select>
+            {compare ? (
+              <p>
+                {person.displayName} {person.ovr} · {compare.displayName} {compare.ovr} · pair chemistry {pairChemistry(style, styleOf(compare))}
+              </p>
+            ) : (
+              <p className="money-note">Comparison uses the two saved RL center ratings.</p>
+            )}
+            <div className="slot-row">
+              {([0, 1, 2] as const).map((slot) => (
+                <button key={slot} type="button" disabled={!canLineup} onClick={() => void assign(slot)}>
+                  Add to lineup {slot + 1}
+                </button>
+              ))}
+            </div>
+            {canRate ? (
+              <div className="rating-row">
+                <input aria-label="RL center OVR" value={ovr} onChange={(event) => setOvr(event.target.value)} />
+                <button type="button" onClick={() => void saveOvr()}>
+                  Save rating
+                </button>
+              </div>
+            ) : (
+              <p className="money-note">This role cannot edit that rating.</p>
+            )}
+            {canPhoto ? (
+              <label className="upload">
+                Upload portrait
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(event) => void upload(event.target.files?.[0])}
+                />
+              </label>
+            ) : (
+              <p className="money-note">A Road to Champion career can upload a photo only for the created player.</p>
+            )}
+            {person.portraitStatus === 'missing' ? <p className="money-note">No permitted portrait file is on disk. The initials stand in for a photo.</p> : <p className="money-note">Portrait uploaded for this save.</p>}
+          </div>
+        </div>
+      ) : null}
+      {tab === 'attributes' ? (
+        <div className="attr-groups">
+          {GROUPS.map((group) => (
+            <section key={group.title}>
+              <h3>{group.title}</h3>
+              {group.keys.map((key) => (
+                <div key={key} className="attr-row">
+                  <span>{ATTRIBUTE_LABEL[key]}</span>
+                  <div className="bar"><span style={{ width: `${person.attributes[key] ?? 0}%` }} /></div>
+                  <strong>{person.attributes[key] ?? 0}</strong>
+                </div>
+              ))}
+            </section>
+          ))}
+          <p className="money-note">{ATTRIBUTE_KEYS.length} attributes. {provenance(person)}</p>
+        </div>
+      ) : null}
+      {tab === 'stats' ? (
+        <div>
+          <h3>This career</h3>
+          <p>Games {person.games}</p>
+          <p>Wins {person.wins}</p>
+          <p>Losses {Math.max(0, person.games - person.wins)}</p>
+          <p>Goals {person.goals}</p>
+          <p>Assists {person.assists}</p>
+          <p>Saves {person.saves}</p>
+          <p className="money-note">These counts come from RL center simulations in this save. No official season statistics were imported.</p>
+          <h3>History</h3>
+          <p>
+            {person.kind === 'created'
+              ? 'Created when this career started. No earlier club history is stored.'
+              : `Listed on ${career.teamName} in the ${career.sheet} snapshot. Earlier clubs were not imported.`}
+          </p>
+          <h3>Trophies</h3>
+          <p>No sourced trophies are stored for this player.</p>
+        </div>
+      ) : null}
+      {tab === 'chemistry' ? (
+        <div>
+          {others.map((item) => (
+            <div className="roster-person" key={item.id}>
+              <span>
+                {person.displayName} + {item.displayName}
+              </span>
+              <span>{pairChemistry(style, styleOf(item))}</span>
+            </div>
+          ))}
+          <p className="money-note">Same playstyle scores 74. A complementary pair scores 86. Every other pair scores 61.</p>
+        </div>
+      ) : null}
+      {tab === 'contract' ? (
+        <div>
+          <h3>Contract</h3>
+          <p>No contract is saved.</p>
+          <button type="button" disabled title="Contracts are not in this build.">
+            Offer contract
+          </button>
+          <h3>Car preset</h3>
+          <p>No car preset is saved. Team decals are not forced.</p>
+          <button type="button" disabled title="No Rocket League replay is linked.">
+            View replay
+          </button>
+        </div>
+      ) : null}
+      {error ? <p className="error">{error}</p> : null}
+      <button type="button" className="ghost" onClick={onClose}>
+        Back to squad
+      </button>
+    </section>
+  )
+}

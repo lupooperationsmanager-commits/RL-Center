@@ -133,7 +133,7 @@ export function App() {
       {error ? <p className="error">{error}</p> : null}
       {screen.id === 'welcome' ? <WelcomeScreen onStart={() => setScreen({ id: 'menu' })} /> : null}
       {screen.id === 'menu' ? (
-        <MainMenuScreen focus={focus} saveCount={careers.length} onChoose={choose} onFocus={setFocus} />
+        <MainMenuScreen focus={focus} saveCount={careers.length} latest={careers[0] ?? null} onChoose={choose} onFocus={setFocus} />
       ) : null}
       {screen.id === 'create' && boot ? (
         <CreateCareerScreen

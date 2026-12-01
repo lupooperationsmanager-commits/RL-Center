@@ -39,6 +39,47 @@ export type Career = {
   updatedAt: string
 }
 
+export type Person = {
+  id: string
+  careerId: string
+  kind: 'imported' | 'created'
+  displayName: string
+  country: string | null
+  starterSlot: number | null
+  ovr: number
+  potential: number
+  playstyle: string
+  ratingProvenance: 'rl_center_estimate' | 'user_selected' | 'user_edited'
+  portraitStatus: 'missing' | 'user_upload'
+  portraitPath: string | null
+  portraitDataUrl: string | null
+  games: number
+  wins: number
+  goals: number
+  assists: number
+  saves: number
+  attributes: Record<string, number>
+}
+
+export type Fixture = {
+  id: string
+  careerId: string
+  matchDay: string
+  opponentName: string
+  opponentTeamId: string
+  status: 'scheduled' | 'simulated'
+  yourScore: number | null
+  opponentScore: number | null
+}
+
+export type Notice = {
+  id: string
+  careerId: string
+  body: string
+  createdOn: string
+  kind: string
+}
+
 export type Finance = {
   accounts: Array<{ id: string; kind: string; name: string; balanceCents: number }>
   lines: Array<{
@@ -83,6 +124,13 @@ export type RlCenterApi = {
   renameCareer: (id: string, name: string) => Promise<Career>
   saveCareer: (id: string) => Promise<Career>
   getFinance: (id: string) => Promise<Finance>
+  listPeople: (id: string) => Promise<Person[]>
+  setStarter: (careerId: string, personId: string, slot: number) => Promise<Person>
+  setOvr: (careerId: string, personId: string, ovr: number) => Promise<Person>
+  setPortrait: (careerId: string, personId: string, encoded: string) => Promise<Person>
+  listFixtures: (id: string) => Promise<Fixture[]>
+  simulateFixture: (id: string) => Promise<Fixture>
+  listNotices: (id: string) => Promise<Notice[]>
   getSettings: () => Promise<{ launcher: string }>
   setLauncher: (launcher: string) => Promise<{ launcher: string }>
   quit: () => Promise<void>

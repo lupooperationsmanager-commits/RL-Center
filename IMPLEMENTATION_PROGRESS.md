@@ -1,10 +1,10 @@
 # RL center implementation progress
 
-Updated 1 December 2026. Status values: `not_started`, `in_progress`, `blocked`, `tested`, `done`.
+Updated 1 December 2026, America/Chicago. Status values: `not_started`, `in_progress`, `blocked`, `tested`, `done`.
 
 The original RL Career Hub install was not modified. None of the `cursor/*-778b` branches are merged into `main`.
 
-Screenshots from the Electron window on this Linux machine are in `docs/screenshots/milestone-1/`. They are not a Windows install test.
+The first Electron shots stay in `docs/screenshots/milestone-1/`. The squad upgrade shots are in `docs/screenshots/squad-upgrade/`. Both sets were captured from the Electron window on Linux. They are not a Windows install test, and Steam, Epic, BakkesMod, RLBot, and LAN are NOT VERIFIED.
 
 | Step | Status | Note |
 | --- | --- | --- |
@@ -19,19 +19,25 @@ Screenshots from the Electron window on this Linux machine are in `docs/screensh
 | 08 Setup diagnostics | in_progress | Steam or Epic is saved. Every game connection is reported as not checked. Nothing is marked connected. |
 | 09 Welcome | tested | `01-welcome.png` shows the supplied logo and PRESS ANYTHING TO START. The Hub set has no welcome shot (`reference_missing`). |
 | 10 Main menu | tested | `02-main-menu.png` matches `reference/original_rl_career_hub/screenshots/01-main-menu.jpg`: three cards, Setup, Exit. Accent is blue. Arrow-key focus is covered by a unit test. |
-| 11 Database | in_progress | SQLite careers, settings, accounts, and a balanced opening journal. Not the full step 11 schema. |
+| 11 Database | in_progress | SQLite careers, settings, accounts, and a balanced opening journal. Schema version 2 adds people, attributes, one fixture, and notifications, and backfills older saves. Not the full step 11 schema. |
 | 12 Roster import | in_progress | `data/seed/rosters.json` from the workbook: 20, 14, 24, and 16 rows. 2027 CRL players are empty. |
 | 13–15 Identities, logos, browser | not_started | Careers copy the roster they were created with. Placeholder team badges are not shipped. |
 | 16 New career | in_progress | Role path, team choice, rating, and save are implemented. Capture created a Road to Champion save for Gentle Mates. The team and form screens were not separately shot. |
 | 17 Join | in_progress | List, open, and delete talk to SQLite. Not screenshot-tested. |
 | 18 Sign-in | in_progress | Username is the created character. No passcode. Capture opened the desktop directly, so this screen is not in the shot set. |
-| 19–20 Permissions | in_progress | CEO cannot be selected. A non-playing role stores no player rating. The full action matrix is not built. |
-| 21 Desktop | tested | `04-career-desktop.png` uses the office wallpaper and the seven supplied icons. |
-| 22 Home | in_progress | Advance-day writes the saved date. No fixtures are invented. |
-| 23 Squad | tested | `05-squad.png` shows the copied 2027 Gentle Mates roster (Atow., Vatira, zen) and the created player at 60. No official OVR is assigned to real players. |
-| 24–30 News through scouting | not_started | News and chats open and state that they are empty. |
+| 19–20 Permissions | in_progress | CEO cannot be selected. Road to Champion cannot change the lineup, upload another player's photo, or move club cash. A head coach cannot spend club cash. A GM can change the lineup. Tests cover the denied paths that exist. |
+| 21 Desktop | tested | `docs/screenshots/squad-upgrade/04-career-desktop.png` uses the office wallpaper, 96px icons, 16px labels, and widgets filled from the save. |
+| 22 Home | in_progress | Home shows the saved next match, form, and inbox. Simulate writes a labeled result. It is not a live Rocket League match. Day advance still does not pay wages. |
+| 23 Squad | tested | `05-squad.png` and `06-player-profile.png` show the 3v3 board, bench, search, chemistry, and zen's profile. Imported ratings are RL center estimates. The created player stays unassigned. No permitted portrait files were supplied, so cards use initials. |
+| 24–30 News through scouting | not_started | News shows saved simulation notices only. Chats stay empty. Contracts, trophies, and car presets are empty states with disabled actions. |
 | 31–35 Bank and payroll | in_progress | Opening cash is one balanced journal entry. Day advance does not post salaries yet. Budget is stored separately from cash. |
 | 36–50 Competitions through release | not_started | |
+
+## Squad upgrade, 1 December 2026
+
+Migration version 2. `data/seed/missing_portraits.csv` lists 176 imported names with no permitted local portrait. No headshots were downloaded. Opening cash is still one balanced journal entry.
+
+Click path checked in the Electron capture: welcome, main menu, create, Gentle Mates 2027 Road to Champion save for Lupo, desktop widgets, squad, zen's profile, home with Simulate this match.
 
 ## Screenshot comparison
 

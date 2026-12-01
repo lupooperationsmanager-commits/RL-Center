@@ -1,15 +1,26 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import {
+  ATTRIBUTE_KEYS,
   CAREER_REFERENCE_DAY,
   STARTING_TEAM_CASH_CENTS,
   STARTING_TRANSFER_BUDGET_CENTS,
   STARTING_WAGE_BUDGET_WEEKLY_CENTS,
   addDays,
+  attributesAround,
+  canEditLineup,
+  canEditPersonRating,
+  estimateOvr,
+  estimatePlaystyle,
+  estimatePotential,
   parseCreateCareer,
+  shiftAttributes,
+  simulateScore,
+  type AttributeKey,
   type CareerRole,
   type CreateCareerInput,
   type Difficulty,
+  type PlayStyle,
   type SeriesLength,
 } from '@rl-center/domain'
 
@@ -156,10 +167,56 @@ function migrate(db: DatabaseSync): void {
       credit_cents INTEGER NOT NULL CHECK (credit_cents >= 0),
       CHECK ((debit_cents = 0) <> (credit_cents = 0))
     );
+    CREATE TABLE IF NOT EXISTS people (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      country TEXT,
+      starter_slot INTEGER,
+      ovr INTEGER NOT NULL,
+      potential INTEGER NOT NULL,
+      playstyle TEXT NOT NULL,
+      rating_provenance TEXT NOT NULL,
+      portrait_status TEXT NOT NULL,
+      portrait_path TEXT,
+      games INTEGER NOT NULL DEFAULT 0,
+      wins INTEGER NOT NULL DEFAULT 0,
+      goals INTEGER NOT NULL DEFAULT 0,
+      assists INTEGER NOT NULL DEFAULT 0,
+      saves INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS person_attributes (
+      person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+      attribute_key TEXT NOT NULL,
+      value INTEGER NOT NULL,
+      PRIMARY KEY (person_id, attribute_key)
+    );
+    CREATE TABLE IF NOT EXISTS fixtures (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      match_day TEXT NOT NULL,
+      opponent_name TEXT NOT NULL,
+      opponent_team_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      your_score INTEGER,
+      opponent_score INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      created_on TEXT NOT NULL,
+      kind TEXT NOT NULL
+    );
   `)
   const existing = db.prepare('SELECT version FROM schema_migrations WHERE version = 1').get()
   if (!existing) {
     db.prepare('INSERT INTO schema_migrations (version) VALUES (1)').run()
+  }
+  const version2 = db.prepare('SELECT version FROM schema_migrations WHERE version = 2').get()
+  if (!version2) {
+    db.prepare('INSERT INTO schema_migrations (version) VALUES (2)').run()
   }
 }
 
@@ -206,6 +263,7 @@ export function createCareer(
   input: CreateCareerInput,
   team: RosterTeam,
   nowIso = new Date().toISOString(),
+  otherTeams: Array<{ team: string; teamId: string }> = [],
 ): CareerRecord {
   const parsed = parseCreateCareer(input)
   if (parsed.teamId !== team.teamId || parsed.sheet !== team.sheet) {
@@ -266,6 +324,15 @@ export function createCareer(
     )
     insertLine.run(randomUUID(), entryId, teamCash, STARTING_TEAM_CASH_CENTS, 0)
     insertLine.run(randomUUID(), entryId, equity, 0, STARTING_TEAM_CASH_CENTS)
+    seedSquad(db, id, {
+      role: parsed.role,
+      characterName: parsed.characterName,
+      country: parsed.country,
+      startingRating: parsed.startingRating,
+      players: team.players,
+      currentDay: day,
+      opponent: otherTeams[0] ?? null,
+    })
     db.exec('COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
@@ -371,6 +438,356 @@ export function ledgerBalances(db: DatabaseSync): { debitCents: number; creditCe
     .prepare('SELECT COALESCE(SUM(debit_cents), 0) AS debit_cents, COALESCE(SUM(credit_cents), 0) AS credit_cents FROM journal_lines')
     .get() as { debit_cents: number | bigint; credit_cents: number | bigint }
   return { debitCents: Number(row.debit_cents), creditCents: Number(row.credit_cents) }
+}
+
+export type PersonRecord = {
+  id: string
+  careerId: string
+  kind: 'imported' | 'created'
+  displayName: string
+  country: string | null
+  starterSlot: number | null
+  ovr: number
+  potential: number
+  playstyle: PlayStyle
+  ratingProvenance: 'rl_center_estimate' | 'user_selected' | 'user_edited'
+  portraitStatus: 'missing' | 'user_upload'
+  portraitPath: string | null
+  games: number
+  wins: number
+  goals: number
+  assists: number
+  saves: number
+  attributes: Record<AttributeKey, number>
+}
+
+export type FixtureRecord = {
+  id: string
+  careerId: string
+  matchDay: string
+  opponentName: string
+  opponentTeamId: string
+  status: 'scheduled' | 'simulated'
+  yourScore: number | null
+  opponentScore: number | null
+}
+
+export type NotificationRecord = {
+  id: string
+  careerId: string
+  body: string
+  createdOn: string
+  kind: string
+}
+
+type PersonRow = {
+  id: string
+  career_id: string
+  kind: 'imported' | 'created'
+  display_name: string
+  country: string | null
+  starter_slot: number | null
+  ovr: number
+  potential: number
+  playstyle: PlayStyle
+  rating_provenance: PersonRecord['ratingProvenance']
+  portrait_status: 'missing' | 'user_upload'
+  portrait_path: string | null
+  games: number
+  wins: number
+  goals: number
+  assists: number
+  saves: number
+}
+
+function writeAttributes(db: DatabaseSync, personId: string, attributes: Record<AttributeKey, number>): void {
+  const statement = db.prepare(
+    `INSERT INTO person_attributes (person_id, attribute_key, value) VALUES (?, ?, ?)
+     ON CONFLICT(person_id, attribute_key) DO UPDATE SET value = excluded.value`,
+  )
+  for (const key of ATTRIBUTE_KEYS) statement.run(personId, key, attributes[key])
+}
+
+function readAttributes(db: DatabaseSync, personId: string): Record<AttributeKey, number> {
+  const rows = db
+    .prepare('SELECT attribute_key, value FROM person_attributes WHERE person_id = ?')
+    .all(personId) as Array<{ attribute_key: AttributeKey; value: number }>
+  const attributes = {} as Record<AttributeKey, number>
+  for (const key of ATTRIBUTE_KEYS) {
+    attributes[key] = rows.find((row) => row.attribute_key === key)?.value ?? 0
+  }
+  return attributes
+}
+
+function mapPerson(db: DatabaseSync, row: PersonRow): PersonRecord {
+  return {
+    id: row.id,
+    careerId: row.career_id,
+    kind: row.kind,
+    displayName: row.display_name,
+    country: row.country,
+    starterSlot: row.starter_slot,
+    ovr: row.ovr,
+    potential: row.potential,
+    playstyle: row.playstyle,
+    ratingProvenance: row.rating_provenance,
+    portraitStatus: row.portrait_status,
+    portraitPath: row.portrait_path,
+    games: row.games,
+    wins: row.wins,
+    goals: row.goals,
+    assists: row.assists,
+    saves: row.saves,
+    attributes: readAttributes(db, row.id),
+  }
+}
+
+function insertPerson(
+  db: DatabaseSync,
+  careerId: string,
+  person: {
+    kind: 'imported' | 'created'
+    displayName: string
+    country: string | null
+    starterSlot: number | null
+    ovr: number
+    potential: number
+    playstyle: PlayStyle
+    ratingProvenance: PersonRecord['ratingProvenance']
+  },
+): void {
+  const id = randomUUID()
+  db.prepare(
+    `INSERT INTO people (
+      id, career_id, kind, display_name, country, starter_slot, ovr, potential, playstyle,
+      rating_provenance, portrait_status, portrait_path
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'missing', NULL)`,
+  ).run(
+    id,
+    careerId,
+    person.kind,
+    person.displayName,
+    person.country,
+    person.starterSlot,
+    person.ovr,
+    person.potential,
+    person.playstyle,
+    person.ratingProvenance,
+  )
+  writeAttributes(db, id, attributesAround(person.displayName, person.ovr))
+}
+
+function seedSquad(
+  db: DatabaseSync,
+  careerId: string,
+  input: {
+    role: CareerRole
+    characterName: string
+    country: string
+    startingRating: number | null
+    players: string[]
+    currentDay: string
+    opponent: { team: string; teamId: string } | null
+  },
+): void {
+  input.players.forEach((name, index) => {
+    const ovr = estimateOvr(name)
+    insertPerson(db, careerId, {
+      kind: 'imported',
+      displayName: name,
+      country: null,
+      starterSlot: index < 3 ? index : null,
+      ovr,
+      potential: estimatePotential(name, ovr),
+      playstyle: estimatePlaystyle(name),
+      ratingProvenance: 'rl_center_estimate',
+    })
+  })
+  if (input.startingRating !== null || input.role === 'road_to_champion' || input.role === 'gm_player') {
+    const ovr = input.startingRating ?? 60
+    insertPerson(db, careerId, {
+      kind: 'created',
+      displayName: input.characterName,
+      country: input.country,
+      starterSlot: null,
+      ovr,
+      potential: Math.min(99, ovr + 8),
+      playstyle: 'balanced',
+      ratingProvenance: 'user_selected',
+    })
+  }
+  if (input.opponent) {
+    db.prepare(
+      `INSERT INTO fixtures (id, career_id, match_day, opponent_name, opponent_team_id, status, your_score, opponent_score)
+       VALUES (?, ?, ?, ?, ?, 'scheduled', NULL, NULL)`,
+    ).run(randomUUID(), careerId, addDays(input.currentDay, 3), input.opponent.team, input.opponent.teamId)
+  }
+}
+
+export function ensureSquad(
+  db: DatabaseSync,
+  careerId: string,
+  otherTeams: Array<{ team: string; teamId: string }> = [],
+): void {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  const count = db.prepare('SELECT COUNT(*) AS count FROM people WHERE career_id = ?').get(careerId) as { count: number }
+  if (Number(count.count) === 0) {
+    seedSquad(db, careerId, {
+      role: career.role,
+      characterName: career.characterName,
+      country: career.country,
+      startingRating: career.startingRating,
+      players: career.players,
+      currentDay: career.currentDay,
+      opponent: null,
+    })
+  }
+  const fixtures = db.prepare('SELECT COUNT(*) AS count FROM fixtures WHERE career_id = ?').get(careerId) as { count: number }
+  if (Number(fixtures.count) === 0 && otherTeams[0]) {
+    db.prepare(
+      `INSERT INTO fixtures (id, career_id, match_day, opponent_name, opponent_team_id, status, your_score, opponent_score)
+       VALUES (?, ?, ?, ?, ?, 'scheduled', NULL, NULL)`,
+    ).run(randomUUID(), careerId, addDays(career.currentDay, 3), otherTeams[0].team, otherTeams[0].teamId)
+  }
+}
+
+export function listPeople(db: DatabaseSync, careerId: string): PersonRecord[] {
+  const rows = db
+    .prepare('SELECT * FROM people WHERE career_id = ? ORDER BY starter_slot IS NULL, starter_slot, display_name')
+    .all(careerId) as PersonRow[]
+  return rows.map((row) => mapPerson(db, row))
+}
+
+export function getPerson(db: DatabaseSync, careerId: string, personId: string): PersonRecord | null {
+  const row = db.prepare('SELECT * FROM people WHERE career_id = ? AND id = ?').get(careerId, personId) as PersonRow | undefined
+  return row ? mapPerson(db, row) : null
+}
+
+export function setStarter(db: DatabaseSync, careerId: string, personId: string, slot: 0 | 1 | 2): PersonRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canEditLineup(career.role)) {
+    throw new Error('This role can view the squad but cannot change the lineup.')
+  }
+  const person = getPerson(db, careerId, personId)
+  if (!person) throw new Error('Player was not found.')
+  db.prepare('UPDATE people SET starter_slot = NULL WHERE career_id = ? AND starter_slot = ?').run(careerId, slot)
+  db.prepare('UPDATE people SET starter_slot = NULL WHERE id = ? AND starter_slot IS NOT NULL').run(personId)
+  db.prepare('UPDATE people SET starter_slot = ? WHERE id = ?').run(slot, personId)
+  const updated = getPerson(db, careerId, personId)
+  if (!updated) throw new Error('Player was not found.')
+  return updated
+}
+
+export function setPersonOvr(db: DatabaseSync, careerId: string, personId: string, ovr: number): PersonRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  const person = getPerson(db, careerId, personId)
+  if (!person) throw new Error('Player was not found.')
+  if (!canEditPersonRating(career.role, person.kind === 'created')) {
+    throw new Error('This role cannot edit that rating.')
+  }
+  if (!Number.isInteger(ovr) || ovr < 0 || ovr > 100) throw new Error('Rating must be an integer from 0 to 100.')
+  const attributes = shiftAttributes(person.attributes, ovr - person.ovr)
+  db.prepare(`UPDATE people SET ovr = ?, potential = CASE WHEN potential < ? THEN ? ELSE potential END, rating_provenance = 'user_edited' WHERE id = ?`).run(
+    ovr,
+    ovr,
+    Math.min(99, ovr),
+    personId,
+  )
+  writeAttributes(db, personId, attributes)
+  const updated = getPerson(db, careerId, personId)
+  if (!updated) throw new Error('Player was not found.')
+  return updated
+}
+
+export function setPortraitPath(db: DatabaseSync, careerId: string, personId: string, relativePath: string): PersonRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  const person = getPerson(db, careerId, personId)
+  if (!person) throw new Error('Player was not found.')
+  if (career.role === 'road_to_champion' && person.kind !== 'created') {
+    throw new Error('A Road to Champion career can upload a photo only for the created player.')
+  }
+  db.prepare(`UPDATE people SET portrait_path = ?, portrait_status = 'user_upload' WHERE id = ?`).run(relativePath, personId)
+  const updated = getPerson(db, careerId, personId)
+  if (!updated) throw new Error('Player was not found.')
+  return updated
+}
+
+export function listFixtures(db: DatabaseSync, careerId: string): FixtureRecord[] {
+  const rows = db.prepare('SELECT * FROM fixtures WHERE career_id = ? ORDER BY match_day').all(careerId) as Array<{
+    id: string
+    career_id: string
+    match_day: string
+    opponent_name: string
+    opponent_team_id: string
+    status: 'scheduled' | 'simulated'
+    your_score: number | null
+    opponent_score: number | null
+  }>
+  return rows.map((row) => ({
+    id: row.id,
+    careerId: row.career_id,
+    matchDay: row.match_day,
+    opponentName: row.opponent_name,
+    opponentTeamId: row.opponent_team_id,
+    status: row.status,
+    yourScore: row.your_score,
+    opponentScore: row.opponent_score,
+  }))
+}
+
+export function listNotifications(db: DatabaseSync, careerId: string): NotificationRecord[] {
+  const rows = db.prepare('SELECT * FROM notifications WHERE career_id = ? ORDER BY created_on DESC').all(careerId) as Array<{
+    id: string
+    career_id: string
+    body: string
+    created_on: string
+    kind: string
+  }>
+  return rows.map((row) => ({
+    id: row.id,
+    careerId: row.career_id,
+    body: row.body,
+    createdOn: row.created_on,
+    kind: row.kind,
+  }))
+}
+
+export function simulateNextFixture(db: DatabaseSync, careerId: string): FixtureRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled')
+  if (!fixture) throw new Error('No scheduled match is saved.')
+  const starters = listPeople(db, careerId).filter((person) => person.starterSlot !== null)
+  const yourOvr = starters.length
+    ? Math.round(starters.reduce((sum, person) => sum + person.ovr, 0) / starters.length)
+    : 60
+  const score = simulateScore(yourOvr, estimateOvr(fixture.opponentName), `${careerId}:${fixture.id}`)
+  db.prepare(`UPDATE fixtures SET status = 'simulated', your_score = ?, opponent_score = ? WHERE id = ?`).run(
+    score.yours,
+    score.opponent,
+    fixture.id,
+  )
+  const won = score.yours > score.opponent
+  starters.forEach((person, index) => {
+    const goals = index === 0 ? score.yours : 0
+    db.prepare(
+      'UPDATE people SET games = games + 1, wins = wins + ?, goals = goals + ?, assists = assists + ?, saves = saves + 1 WHERE id = ?',
+    ).run(won ? 1 : 0, goals, index === 1 ? Math.min(score.yours, 1) : 0, person.id)
+  })
+  db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+    randomUUID(),
+    careerId,
+    `Simulated ${score.yours}-${score.opponent} against ${fixture.opponentName}. This was not a live Rocket League match.`,
+    career.currentDay,
+    'simulated_match',
+  )
+  const updated = listFixtures(db, careerId).find((item) => item.id === fixture.id)
+  if (!updated) throw new Error('Match result was not saved.')
+  return updated
 }
 
 export function getSetting(db: DatabaseSync, key: string): string | null {

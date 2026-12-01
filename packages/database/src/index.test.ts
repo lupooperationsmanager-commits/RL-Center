@@ -12,7 +12,12 @@ import {
   journalLines,
   ledgerBalances,
   listCareers,
+  ensureSquad,
+  listPeople,
   openDatabase,
+  setPortraitPath,
+  setStarter,
+  simulateNextFixture,
   setSetting,
   getSetting,
   type RosterTeam,
@@ -43,9 +48,13 @@ const input = {
   startingRating: 60,
 }
 
-function tempDb() {
+function tempFile() {
   const dir = mkdtempSync(path.join(tmpdir(), 'rl-center-'))
-  return openDatabase(path.join(dir, 'rl-center.sqlite'))
+  return path.join(dir, 'rl-center.sqlite')
+}
+
+function tempDb() {
+  return openDatabase(tempFile())
 }
 
 describe('careers and ledger', () => {
@@ -92,6 +101,46 @@ describe('careers and ledger', () => {
     )
     expect(career.role).toBe('head_coach')
     expect(career.startingRating).toBeNull()
+  })
+
+  it('copies imported players, leaves the created player off the real lineup, and keeps the ledger balanced', () => {
+    const db = tempDb()
+    const career = createCareer(db, input, team, '2026-12-01T00:00:00.000Z', [
+      { team: 'Karmine Corp', teamId: 'rlcs:karmine-corp' },
+    ])
+    const people = listPeople(db, career.id)
+    const imported = people.filter((person) => person.kind === 'imported')
+    const created = people.find((person) => person.kind === 'created')
+    expect(imported.map((person) => person.displayName)).toEqual(['Atow.', 'Vatira', 'zen'])
+    expect(imported.every((person) => person.ratingProvenance === 'rl_center_estimate')).toBe(true)
+    expect(imported.every((person) => person.country === null)).toBe(true)
+    expect(Object.keys(imported[0].attributes)).toHaveLength(24)
+    expect(created?.displayName).toBe('Lupo')
+    expect(created?.starterSlot).toBeNull()
+    expect(created?.ovr).toBe(60)
+    expect(created?.ratingProvenance).toBe('user_selected')
+    expect(() => setStarter(db, career.id, imported[0].id, 1)).toThrow(/lineup/)
+    expect(() => setPortraitPath(db, career.id, imported[0].id, 'portraits/nope.png')).toThrow(/created player/)
+    expect(ledgerBalances(db).debitCents).toBe(ledgerBalances(db).creditCents)
+    const result = simulateNextFixture(db, career.id)
+    expect(result.status).toBe('simulated')
+    expect(result.yourScore).not.toBeNull()
+  })
+
+  it('reloads a portrait path and backfills an older save that has no people rows', () => {
+    const file = tempFile()
+    const db = openDatabase(file)
+    const career = createCareer(db, { ...input, role: 'general_manager', startingRating: null }, team)
+    db.prepare('DELETE FROM people WHERE career_id = ?').run(career.id)
+    ensureSquad(db, career.id, [{ team: 'Team Vitality', teamId: 'rlcs:team-vitality' }])
+    const people = listPeople(db, career.id)
+    expect(people.every((person) => person.kind === 'imported')).toBe(true)
+    expect(setStarter(db, career.id, people[2].id, 0).starterSlot).toBe(0)
+    const portrait = setPortraitPath(db, career.id, people[0].id, 'portraits/test.png')
+    expect(portrait.portraitStatus).toBe('user_upload')
+    expect(portrait.portraitPath).toBe('portraits/test.png')
+    const again = openDatabase(file)
+    expect(listPeople(again, career.id).find((person) => person.id === people[0].id)?.portraitPath).toBe('portraits/test.png')
   })
 
   it('stores the launcher setting', () => {

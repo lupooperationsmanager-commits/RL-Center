@@ -1,14 +1,18 @@
 import type { MenuFocus } from '@rl-center/domain'
+import type { Career } from '../api'
 import { crlMarkUrl, logoUrl, rlcsMarkUrl } from '../branding'
+import { formatCareerDay } from '../format'
 
 export function MainMenuScreen({
   focus,
   saveCount,
+  latest,
   onChoose,
   onFocus,
 }: {
   focus: MenuFocus
   saveCount: number
+  latest: Career | null
   onChoose: (action: 'create' | 'join' | 'editor' | 'setup' | 'exit') => void
   onFocus: (focus: MenuFocus) => void
 }) {
@@ -42,7 +46,14 @@ export function MainMenuScreen({
           >
             <span>
               <strong>Join Saved Career</strong>
-              <span className="menu-detail">{saveCount === 0 ? 'No saves on this machine' : saveLabel}</span>
+              <span className="menu-detail">
+                {saveCount === 0 ? 'No saves on this machine' : saveLabel}
+                {latest ? (
+                  <em className="recent-save">
+                    Latest: {latest.name} · {latest.teamName} · {formatCareerDay(latest.currentDay)}
+                  </em>
+                ) : null}
+              </span>
             </span>
             <span className="menu-art save-count" aria-hidden="true">
               {saveCount}
@@ -63,6 +74,11 @@ export function MainMenuScreen({
               <img src={crlMarkUrl} alt="" />
             </span>
           </button>
+        </div>
+        <div className="menu-facts">
+          <p>Roster snapshots on file: 2026 RLCS Worlds, 2026 CRL, 2027 RLCS Kickoff, and 2027 CRL pending.</p>
+          <p>The CEO is AI-only. That seat is not a career you can take.</p>
+          <p>A new career starts with separate cash and transfer budget. Budget does not create cash.</p>
         </div>
       </div>
       <div className="tool-row">

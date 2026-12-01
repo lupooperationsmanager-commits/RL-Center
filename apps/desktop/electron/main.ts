@@ -1,21 +1,30 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { app, BrowserWindow, ipcMain } from 'electron'
-import { APP_ID, PRODUCT_NAME, type CreateCareerInput } from '@rl-center/domain'
+import { APP_ID, PRODUCT_NAME, sniffImage, type CreateCareerInput } from '@rl-center/domain'
 import {
   accountBalances,
   advanceCareerDay,
   createCareer,
   deleteCareer,
+  ensureSquad,
   getCareer,
   getSetting,
   journalLines,
   listCareers,
+  listFixtures,
+  listNotifications,
+  listPeople,
   openDatabase,
   renameCareer,
+  setPersonOvr,
+  setPortraitPath,
   setSetting,
+  setStarter,
+  simulateNextFixture,
   touchCareer,
   type CareerRecord,
+  type PersonRecord,
   type RosterTeam,
 } from '@rl-center/database'
 
@@ -148,13 +157,21 @@ async function captureScreens(win: BrowserWindow, directory: string): Promise<vo
     await shot('03-create-career.png')
     const careerId = await win.webContents.executeJavaScript(`window.__rlCenterTest.createSampleCareer()`)
     await win.webContents.executeJavaScript(`window.__rlCenterTest.openCareer(${JSON.stringify(careerId)})`)
-    await waitForText('Lupo')
+    await waitForText('Next match')
     await settle()
     await shot('04-career-desktop.png')
     await win.webContents.executeJavaScript(`window.__rlCenterTest.openApp('squad')`)
     await waitForText('Squad list')
     await settle()
     await shot('05-squad.png')
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="player-zen"]')?.click()`)
+    await waitForText('Shooting accuracy')
+    await settle()
+    await shot('06-player-profile.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openApp('home')`)
+    await waitForText('Simulate this match')
+    await settle()
+    await shot('07-home.png')
     app.exit(0)
   } catch (error) {
     console.error(error)
@@ -174,6 +191,34 @@ app.whenReady().then(() => {
     return team
   }
 
+  const opponentsFor = (sheet: string, teamId: string) =>
+    seed.entries
+      .filter((entry) => entry.sheet === sheet && entry.teamId !== teamId && entry.players.length > 0)
+      .map((entry) => ({ team: entry.team, teamId: entry.teamId }))
+
+  const portraitUrl = (person: PersonRecord): string | null => {
+    if (!person.portraitPath || person.portraitPath.includes('..') || path.isAbsolute(person.portraitPath)) return null
+    const full = path.resolve(userData, person.portraitPath)
+    const root = path.resolve(userData, 'portraits')
+    if (!full.startsWith(`${root}${path.sep}`)) return null
+    try {
+      const bytes = readFileSync(full)
+      const kind = sniffImage(bytes)
+      if (!kind) return null
+      const mime = kind === 'jpg' ? 'image/jpeg' : kind === 'webp' ? 'image/webp' : 'image/png'
+      return `data:${mime};base64,${bytes.toString('base64')}`
+    } catch {
+      return null
+    }
+  }
+
+  const peopleFor = (careerId: string) => {
+    const career = getCareer(db, careerId)
+    if (!career) throw new Error('Career was not found.')
+    ensureSquad(db, careerId, opponentsFor(career.sheet, career.teamId))
+    return listPeople(db, careerId).map((person) => ({ ...person, portraitDataUrl: portraitUrl(person) }))
+  }
+
   ipcMain.handle('bootstrap', () => ({
     productName: PRODUCT_NAME,
     appId: APP_ID,
@@ -191,9 +236,48 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('careers:create', (_event, input: CreateCareerInput) => {
     const team = findTeam(String(input?.sheet ?? ''), String(input?.teamId ?? ''))
-    const career = createCareer(db, input, team)
+    const career = createCareer(db, input, team, new Date().toISOString(), opponentsFor(team.sheet, team.teamId))
     careerFile(career)
     return career
+  })
+  ipcMain.handle('people:list', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    return peopleFor(id)
+  })
+  ipcMain.handle('people:setStarter', (_event, careerId: string, personId: string, slot: number) => {
+    if (slot !== 0 && slot !== 1 && slot !== 2) throw new Error('Choose a starter slot.')
+    const person = setStarter(db, String(careerId), String(personId), slot)
+    return { ...person, portraitDataUrl: portraitUrl(person) }
+  })
+  ipcMain.handle('people:setOvr', (_event, careerId: string, personId: string, ovr: number) => {
+    const person = setPersonOvr(db, String(careerId), String(personId), Number(ovr))
+    return { ...person, portraitDataUrl: portraitUrl(person) }
+  })
+  ipcMain.handle('people:portrait', (_event, careerId: string, personId: string, encoded: string) => {
+    if (typeof encoded !== 'string') throw new Error('Choose a PNG, JPG, or WEBP image.')
+    const raw = encoded.includes(',') ? encoded.slice(encoded.indexOf(',') + 1) : encoded
+    const bytes = Uint8Array.from(Buffer.from(raw, 'base64'))
+    const kind = sniffImage(bytes)
+    if (!kind) throw new Error('Choose a PNG, JPG, or WEBP image under 2 MB.')
+    const relative = path.join('portraits', `${String(personId)}.${kind === 'jpg' ? 'jpg' : kind}`)
+    const directory = path.join(userData, 'portraits')
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(path.join(userData, relative), bytes)
+    const person = setPortraitPath(db, String(careerId), String(personId), relative.split(path.sep).join('/'))
+    return { ...person, portraitDataUrl: portraitUrl(person) }
+  })
+  ipcMain.handle('fixtures:list', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    peopleFor(id)
+    return listFixtures(db, id)
+  })
+  ipcMain.handle('fixtures:simulate', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    return simulateNextFixture(db, id)
+  })
+  ipcMain.handle('notices:list', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    return listNotifications(db, id)
   })
   ipcMain.handle('careers:delete', (_event, id: string) => {
     if (typeof id !== 'string') throw new Error('Career was not found.')

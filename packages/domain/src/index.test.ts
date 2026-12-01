@@ -1,10 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import {
   addDays,
+  attributesAround,
+  canEditLineup,
+  canEditPersonRating,
+  canSpendClubMoney,
+  canUploadPortrait,
+  estimateOvr,
   initialMenuFocus,
   menuAction,
   moveMenuFocus,
+  pairChemistry,
   parseCreateCareer,
+  sniffImage,
+  teamChemistry,
 } from './index'
 
 const base = {
@@ -63,6 +72,40 @@ describe('parseCreateCareer', () => {
     expect(() =>
       parseCreateCareer({ ...base, role: 'road_to_champion', startingRating: null }),
     ).toThrow(/0 to 100/)
+  })
+})
+
+describe('rl center ratings', () => {
+  it('keeps unofficial estimates inside 0-100 and stable for a name', () => {
+    expect(estimateOvr('zen')).toBe(estimateOvr('zen'))
+    expect(estimateOvr('zen')).toBeGreaterThanOrEqual(78)
+    expect(estimateOvr('zen')).toBeLessThanOrEqual(92)
+    const attributes = attributesAround('zen', 80)
+    expect(Object.keys(attributes)).toHaveLength(24)
+    expect(Object.values(attributes).every((value) => value >= 0 && value <= 100)).toBe(true)
+  })
+
+  it('scores chemistry from the seven playstyles only', () => {
+    expect(pairChemistry('striker', 'playmaker')).toBe(86)
+    expect(teamChemistry(['striker', 'playmaker', 'defensive_anchor'])).toBeGreaterThan(60)
+    expect(teamChemistry(['striker'])).toBeNull()
+  })
+
+  it('blocks club spending and lineup edits for a player-only career', () => {
+    expect(canSpendClubMoney('road_to_champion')).toBe(false)
+    expect(canSpendClubMoney('head_coach')).toBe(false)
+    expect(canSpendClubMoney('general_manager')).toBe(true)
+    expect(canEditLineup('road_to_champion')).toBe(false)
+    expect(canEditLineup('head_coach')).toBe(true)
+    expect(canEditPersonRating('road_to_champion', false)).toBe(false)
+    expect(canEditPersonRating('road_to_champion', true)).toBe(true)
+    expect(canUploadPortrait('road_to_champion', false)).toBe(false)
+  })
+
+  it('accepts png bytes and rejects a short file', () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0, 0, 0, 0])
+    expect(sniffImage(png)).toBe('png')
+    expect(sniffImage(new Uint8Array([1, 2, 3]))).toBeNull()
   })
 })
 
