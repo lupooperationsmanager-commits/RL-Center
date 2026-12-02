@@ -498,11 +498,31 @@ function MatchCenter({
   const [error, setError] = useState<string | null>(null)
   const [planNote, setPlanNote] = useState('The offline match plan has not been read.')
   useEffect(() => {
-    void api().connectionStatus().then(setConnection).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The connection check failed.'))
+    let alive = true
+    const load = () => {
+      void api()
+        .connectionStatus()
+        .then((status) => {
+          if (alive) setConnection(status)
+        })
+        .catch((caught: unknown) => {
+          if (alive) setError(caught instanceof Error ? caught.message : 'The connection check failed.')
+        })
+    }
+    load()
+    const timer = window.setInterval(load, 2000)
     void api()
       .matchPlan(career.id)
-      .then((plan) => setPlanNote(plan.launched ? plan.note : `${plan.note} Skill ${plan.skill || 'unset'}.`))
-      .catch((caught: unknown) => setPlanNote(caught instanceof Error ? caught.message : 'The offline match plan was not prepared.'))
+      .then((plan) => {
+        if (alive) setPlanNote(`${plan.note} RLBot was not started. Skill ${plan.skill || 'unset'}.`)
+      })
+      .catch((caught: unknown) => {
+        if (alive) setPlanNote(caught instanceof Error ? caught.message : 'The offline match plan was not prepared.')
+      })
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
   }, [career.id])
   const scheduled =
     fixtures.find((item) => item.status === 'scheduled' && involvesCareer(item, career.teamId)) ??
@@ -518,6 +538,7 @@ function MatchCenter({
   const playable = canPlayMatch(career.role)
   const plugin = connection?.probes.find((probe) => probe.name === 'Career DLL')
   const bridge = connection?.probes.find((probe) => probe.name === 'Local bridge')
+  const sessionProbe = connection?.probes.find((probe) => probe.name === 'Match session')
   const source =
     fixture?.resultSource === 'rocket_league'
       ? 'Rocket League result from the authenticated bridge.'
@@ -541,9 +562,9 @@ function MatchCenter({
         <span>{fixture?.opponentName ?? 'Opponent'}</span>
       </div>
       <p className="connection-pill">
-        {bridge?.detail ?? 'The local bridge has not reported.'}
-        {connection?.bridge?.authenticated ? ' Plugin authenticated.' : ' Plugin not authenticated.'}
-        {' '}RLBot v5 was not started.
+        {bridge?.detail ?? 'The local bridge has not reported.'}{' '}
+        {connection?.bridge?.authenticated ? 'Plugin authenticated.' : 'Plugin not authenticated.'}{' '}
+        {sessionProbe?.detail ?? 'Match session is not armed.'} RLBot was not started.
       </p>
       <p>{source}</p>
       <p>

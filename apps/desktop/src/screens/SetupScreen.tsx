@@ -11,22 +11,39 @@ export function SetupScreen({
   const [launcher, setLauncher] = useState('unset')
   const [probes, setProbes] = useState<Array<{ name: string; status: string; detail: string }>>([])
   const [plugin, setPlugin] = useState<{ built: boolean; copiesFiles: boolean; destination: string; detail: string } | null>(null)
-  const [bridge, setBridge] = useState<{ listening: boolean; authenticated: boolean; port: number; lastError: string | null } | null>(null)
+  const [bridge, setBridge] = useState<{ listening: boolean; authenticated: boolean; port: number; lastError: string | null; matchSessionReady?: boolean } | null>(null)
+  const [preview, setPreview] = useState<{ fileName: string; source: string; bytes: number; detail: string; destination: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    void api()
-      .getSettings()
-      .then((settings) => setLauncher(settings.launcher))
-      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Settings could not be read.'))
-    void api()
-      .connectionStatus()
-      .then((status) => {
-        setProbes(status.probes)
-        setPlugin(status.plugin)
-        setBridge(status.bridge)
-      })
-      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The connection check failed.'))
+    let alive = true
+    const load = () => {
+      void api()
+        .getSettings()
+        .then((settings) => {
+          if (alive) setLauncher(settings.launcher)
+        })
+        .catch((caught: unknown) => {
+          if (alive) setError(caught instanceof Error ? caught.message : 'Settings could not be read.')
+        })
+      void api()
+        .connectionStatus()
+        .then((status) => {
+          if (!alive) return
+          setProbes(status.probes)
+          setPlugin(status.plugin)
+          setBridge(status.bridge)
+        })
+        .catch((caught: unknown) => {
+          if (alive) setError(caught instanceof Error ? caught.message : 'The connection check failed.')
+        })
+    }
+    load()
+    const timer = window.setInterval(load, 2000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
   }, [])
 
   useEffect(() => {
@@ -76,20 +93,41 @@ export function SetupScreen({
                 : 'Local bridge is not listening.'}{' '}
               {bridge?.authenticated ? 'Plugin authenticated.' : 'Plugin not authenticated.'}
             </p>
+            {bridge?.matchSessionReady ? ' Match session is armed.' : ' Match session is not armed.'}
             {bridge?.lastError ? <p className="error">{bridge.lastError}</p> : null}
             {plugin ? (
               <p className="money-note">
                 Plugin install: {plugin.detail} Destination {plugin.destination}. Files copied: {plugin.copiesFiles ? 'yes' : 'no'}.
               </p>
             ) : null}
+            {preview ? (
+              <p className="money-note">
+                Selected {preview.fileName} ({preview.bytes} bytes) from {preview.source}. Destination {preview.destination || 'none on this process'}. {preview.detail}
+              </p>
+            ) : null}
             <button
               type="button"
               onClick={() => {
                 setError(null)
-                void api().repairPlugin().catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Repair did not run.'))
+                void api()
+                  .previewPlugin()
+                  .then(setPreview)
+                  .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The DLL was not selected.'))
               }}
             >
-              Install or repair plugin
+              Choose plugin DLL
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setError(null)
+                void api()
+                  .installPlugin()
+                  .then((result) => setError(result.detail))
+                  .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The plugin was not copied.'))
+              }}
+            >
+              Approve install
             </button>
             {probes.map((probe) => (
               <div className="roster-person" key={probe.name}>

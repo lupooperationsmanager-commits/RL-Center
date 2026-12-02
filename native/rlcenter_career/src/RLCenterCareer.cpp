@@ -12,14 +12,18 @@ void RLCenterCareer::logState(const std::string& detail) {
 
 void RLCenterCareer::onLoad() {
   phase_ = "connecting";
-  session_ = readCareerSession();
-  if (!session_.loaded) {
+  connection_ = readPluginConnection();
+  if (!connection_.loaded) {
     phase_ = "disconnected";
-    logState(session_.error);
+    logState(connection_.error);
+  } else if (!bridge_.start(connection_.token)) {
+    phase_ = "error";
+    logState(bridge_.lastError());
   } else {
-    phase_ = "match_ready";
-    logState("A session file is loaded. The token was not logged.");
+    phase_ = "connecting";
+    logState("The connection thread started. No match is armed yet. The token was not logged.");
   }
+  session_ = readCareerSession();
 
   // StartRound is hooked by bakkesmodorg/AutoReplayUploader. EventMatchEnded and Destroyed
   // are documented on https://bakkesplugins.com/wiki/bakkesmod-sdk/functions/commonly-hooked-functions
@@ -35,6 +39,7 @@ void RLCenterCareer::onLoad() {
 }
 
 void RLCenterCareer::onUnload() {
+  bridge_.stop();
   gameWrapper->UnhookEvent("Function GameEvent_Soccar_TA.Active.StartRound");
   gameWrapper->UnhookEvent("Function TAGame.GameEvent_Soccar_TA.EventMatchEnded");
   gameWrapper->UnhookEvent("Function TAGame.GameEvent_Soccar_TA.Destroyed");
@@ -43,7 +48,11 @@ void RLCenterCareer::onUnload() {
 }
 
 void RLCenterCareer::onRoundStart(ServerWrapper caller) {
-  if (!session_.loaded || caller.IsNull()) return;
+  session_ = readCareerSession();
+  if (!session_.loaded || caller.IsNull()) {
+    logState(session_.loaded ? "The match caller was empty." : "No match session is armed. No match event was sent.");
+    return;
+  }
   phase_ = "match_active";
   matchOpen_ = true;
   if (!bridge_.sendMatchStart(session_.token, session_.fixtureId)) {
@@ -55,6 +64,7 @@ void RLCenterCareer::onRoundStart(ServerWrapper caller) {
 }
 
 void RLCenterCareer::onMatchEnded(ServerWrapper caller) {
+  session_ = readCareerSession();
   if (!session_.loaded || caller.IsNull()) return;
   auto players = caller.GetPRIs();
   auto teams = caller.GetTeams();

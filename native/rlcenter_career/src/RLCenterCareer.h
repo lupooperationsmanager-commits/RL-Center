@@ -21,6 +21,7 @@ class RLCenterCareer : public BakkesMod::Plugin::BakkesModPlugin {
   void logState(const std::string& detail);
 
   BridgeClient bridge_;
+  PluginConnection connection_;
   CareerSession session_;
   bool matchOpen_ = false;
   std::string phase_ = "disconnected";

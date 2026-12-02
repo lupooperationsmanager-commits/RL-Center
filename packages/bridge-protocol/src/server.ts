@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type Server, type Socket } from 'node:net'
-import { reduceBridge, type BridgeMessage, type BridgeOutcome } from './index'
+import { PROTOCOL_VERSION, reduceBridge, type BridgeMessage, type BridgeOutcome } from './index'
+import { sealMatchWitness } from './witness'
 
 export type BridgeHealth = {
   listening: boolean
@@ -8,6 +9,8 @@ export type BridgeHealth = {
   port: number
   phase: 'stopped' | 'listening' | 'match_ready' | 'authenticated' | 'match_active' | 'completed' | 'error'
   authenticated: boolean
+  pluginLoaded: boolean
+  matchSessionReady: boolean
   sessionId: string | null
   careerId: string | null
   fixtureId: string | null
@@ -23,6 +26,7 @@ export type ArmedSession = {
 
 export type CareerBridge = {
   port: number
+  connectionToken: () => string
   arm: (input: { careerId: string; fixtureId: string }) => ArmedSession
   disarm: () => void
   health: () => BridgeHealth
@@ -35,15 +39,17 @@ function isLoopback(address: string): boolean {
 
 /**
  * Loopback listener for rlcenter_career.dll.
- * The token is created here. Callers cannot supply one, and this object never logs it.
+ * The connection token is created at startup. A match token is created only when a match is armed.
+ * Neither token is included in health().
  */
 export function startCareerBridge(input: {
   port?: number
-  onTerminal: (event: { session: ArmedSession; messages: BridgeMessage[]; outcome: BridgeOutcome }) => void
+  onTerminal: (event: { session: ArmedSession; messages: BridgeMessage[]; outcome: BridgeOutcome; witnessId: string }) => void
 }): Promise<CareerBridge> {
   if (input.port !== undefined && (!Number.isInteger(input.port) || input.port < 0 || input.port > 65535)) {
     return Promise.reject(new Error('The bridge port is not valid.'))
   }
+  const connectionToken = randomBytes(24).toString('hex')
   let armed: ArmedSession | null = null
   let messages: BridgeMessage[] = []
   let phase: BridgeHealth['phase'] = 'listening'
@@ -52,12 +58,16 @@ export function startCareerBridge(input: {
   let current: Socket | null = null
   let terminal = false
 
+  const loaded = () => authenticated && current !== null && !current.destroyed
+
   const health = (port: number): BridgeHealth => ({
     listening: true,
     address: '127.0.0.1',
     port,
     phase,
     authenticated,
+    pluginLoaded: loaded(),
+    matchSessionReady: Boolean(armed) && !terminal,
     sessionId: armed?.sessionId ?? null,
     careerId: armed?.careerId ?? null,
     fixtureId: armed?.fixtureId ?? null,
@@ -65,37 +75,61 @@ export function startCareerBridge(input: {
   })
 
   const ingest = (socket: Socket, message: BridgeMessage) => {
-    if (!armed || terminal) {
-      lastError = terminal ? 'The session already finished.' : 'No career session is armed.'
-      phase = 'error'
-      socket.destroy()
+    if (message.type === 'hello') {
+      if (message.protocolVersion !== PROTOCOL_VERSION || message.token !== connectionToken) {
+        lastError = 'The plugin token was rejected.'
+        phase = 'error'
+        return
+      }
+      authenticated = true
+      messages = [message]
+      terminal = false
+      phase = armed ? 'match_ready' : 'authenticated'
+      lastError = null
       return
     }
-    if ('fixtureId' in message && message.fixtureId !== armed.fixtureId) {
+    if (!authenticated) {
+      lastError = 'The plugin has not authenticated.'
+      phase = 'error'
+      return
+    }
+    if (terminal) {
+      lastError = 'The session already finished.'
+      phase = 'error'
+      return
+    }
+    if (message.type !== 'heartbeat' && !armed) {
+      lastError = 'No match session is armed. The fixture was not changed.'
+      phase = 'authenticated'
+      return
+    }
+    if (armed && 'fixtureId' in message && message.fixtureId !== armed.fixtureId) {
       lastError = 'The bridge named a different match. Nothing was written.'
       phase = 'error'
       return
     }
     messages.push(message)
-    const outcome = reduceBridge(messages, armed.token)
+    const outcome = reduceBridge(messages, connectionToken, armed ? { matchToken: armed.token } : undefined)
     if (outcome.status === 'rejected') {
       messages.pop()
       lastError = outcome.reason
       phase = 'error'
       return
     }
-    if (message.type === 'hello') {
-      authenticated = true
-      phase = 'authenticated'
-      lastError = null
-    }
     if (message.type === 'match-start') phase = 'match_active'
     if (message.type === 'heartbeat') lastError = null
-    if (outcome.status === 'result' || outcome.status === 'cancelled') {
+    if ((outcome.status === 'result' || outcome.status === 'cancelled') && armed) {
+      const sawStart = messages.some((item) => item.type === 'match-start')
+      if (!sawStart) {
+        lastError = 'A result needs a match-start event. Nothing was written.'
+        phase = 'error'
+        return
+      }
       terminal = true
       phase = outcome.status === 'result' ? 'completed' : 'error'
       const session = armed
-      input.onTerminal({ session, messages: [...messages], outcome })
+      const witnessId = sealMatchWitness(session.token)
+      input.onTerminal({ session, messages: [...messages], outcome, witnessId })
     }
   }
 
@@ -138,7 +172,8 @@ export function startCareerBridge(input: {
       })
       socket.on('close', () => {
         if (current === socket) current = null
-        if (!terminal && armed && lastError === null) lastError = 'The plugin disconnected. The fixture was not changed.'
+        authenticated = false
+        if (!terminal && armed) lastError = 'The plugin disconnected. The fixture was not changed.'
       })
     })
     server.on('error', (error: NodeJS.ErrnoException) => {
@@ -153,6 +188,7 @@ export function startCareerBridge(input: {
       }
       resolve({
         port: address.port,
+        connectionToken: () => connectionToken,
         arm(session) {
           armed = {
             token: randomBytes(24).toString('hex'),
@@ -160,19 +196,28 @@ export function startCareerBridge(input: {
             careerId: session.careerId,
             fixtureId: session.fixtureId,
           }
-          messages = []
-          authenticated = false
+          messages = messages.filter((message) => message.type === 'hello')
           terminal = false
-          phase = 'match_ready'
+          phase = authenticated ? 'match_ready' : 'listening'
           lastError = null
+          if (current && !current.destroyed) {
+            current.write(
+              `${JSON.stringify({
+                type: 'match-arm',
+                sessionId: armed.sessionId,
+                fixtureId: armed.fixtureId,
+                token: armed.token,
+                careerId: armed.careerId,
+              })}\n`,
+            )
+          }
           return { ...armed }
         },
         disarm() {
           armed = null
-          messages = []
-          authenticated = false
+          messages = messages.filter((message) => message.type === 'hello')
           terminal = false
-          phase = 'listening'
+          phase = authenticated ? 'authenticated' : 'listening'
           lastError = null
         },
         health: () => health(address.port),

@@ -1,7 +1,8 @@
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, ipcMain } from 'electron'
-import { pluginInstallPlan, probeConnections, refusePlayUnlessReady, rlbotMatchPlan, startCareerBridge, type CareerBridge } from '@rl-center/bridge-protocol'
+import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { inspectPluginFile, installCareerPlugin, pluginInstallPlan, probeConnections, refusePlayUnlessReady, rlbotMatchPlan, startCareerBridge, type CareerBridge } from '@rl-center/bridge-protocol'
 import { APP_ID, PRODUCT_NAME, canPlayMatch, sniffImage, type CreateCareerInput } from '@rl-center/domain'
 import {
   accountBalances,
@@ -325,7 +326,8 @@ app.whenReady().then(() => {
     port: 27401,
     onTerminal: (event) => {
       try {
-        acceptPluginEvent(db, event.session.careerId, event.messages, event.session.token)
+        if (!careerBridge) throw new Error('The local bridge is not listening.')
+        acceptPluginEvent(db, event.session.careerId, event.messages, careerBridge.connectionToken(), event.witnessId)
       } catch (error) {
         bridgeError = error instanceof Error ? error.message : 'The bridge event was not saved.'
       }
@@ -334,24 +336,57 @@ app.whenReady().then(() => {
     .then((bridge) => {
       careerBridge = bridge
       activeBridge = bridge
+      if (process.platform === 'win32' && process.env.APPDATA) {
+        const directory = path.join(process.env.APPDATA, 'bakkesmod')
+        mkdirSync(directory, { recursive: true })
+        writeFileSync(
+          path.join(directory, 'rlcenter_connection.json'),
+          JSON.stringify({ protocolVersion: 1, port: bridge.port, token: bridge.connectionToken() }),
+        )
+      }
     })
     .catch((error: unknown) => {
       bridgeError = error instanceof Error ? error.message : 'The local bridge did not start.'
     })
+  const windowsCommand = (command: string, args: string[]) => {
+    if (process.platform !== 'win32') return ''
+    try {
+      return execFileSync(command, args, { encoding: 'utf8', timeout: 3000, windowsHide: true })
+    } catch {
+      return ''
+    }
+  }
   const installState = () => {
+    const launcher = getSetting(db, 'launcher') ?? 'unset'
     if (process.platform !== 'win32') {
-      return { rocketLeagueFound: false, rocketLeagueRunning: false, bakkesModFound: false, pluginDllFound: false }
+      return {
+        launcher,
+        launcherInstalled: false,
+        rocketLeagueFound: false,
+        rocketLeagueRunning: false,
+        bakkesModFound: false,
+        pluginDllFound: false,
+        rlbotFound: false,
+        replayFound: false,
+      }
     }
     const root = process.env.APPDATA ?? ''
+    const profile = process.env.USERPROFILE ?? ''
+    const steam = existsSync('C:\\Program Files (x86)\\Steam\\steam.exe')
+    const epic = existsSync('C:\\Program Files\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe')
     const candidates = [
       'C:\\Program Files\\Epic Games\\rocketleague\\Binaries\\Win64\\RocketLeague.exe',
       'C:\\Program Files (x86)\\Steam\\steamapps\\common\\rocketleague\\Binaries\\Win64\\RocketLeague.exe',
     ]
     return {
+      launcher,
+      launcherInstalled: launcher === 'steam' ? steam : launcher === 'epic' ? epic : steam || epic,
       rocketLeagueFound: candidates.some((item) => existsSync(item)),
-      rocketLeagueRunning: false,
+      rocketLeagueRunning: windowsCommand('tasklist', ['/FI', 'IMAGENAME eq RocketLeague.exe', '/NH']).toLowerCase().includes('rocketleague.exe'),
       bakkesModFound: existsSync(path.join(root, 'bakkesmod', 'bakkesmod', 'bakkesmod.exe')),
       pluginDllFound: existsSync(path.join(root, 'bakkesmod', 'bakkesmod', 'plugins', 'rlcenter_career.dll')),
+      rlbotFound: windowsCommand('where.exe', ['rlbot']).toLowerCase().includes('rlbot'),
+      replayFound: existsSync(path.join(profile, 'Documents', 'My Games', 'Rocket League', 'TAGame', 'Demos')),
     }
   }
   const connectionSnapshot = () => {
@@ -360,10 +395,18 @@ app.whenReady().then(() => {
     return {
       ...probeConnections({
         platform: process.platform,
-        launcher: getSetting(db, 'launcher') ?? 'unset',
-        ...found,
+        launcher: found.launcher,
+        launcherInstalled: found.launcherInstalled,
+        rocketLeagueFound: found.rocketLeagueFound,
+        rocketLeagueRunning: found.rocketLeagueRunning,
+        bakkesModFound: found.bakkesModFound,
+        pluginDllFound: found.pluginDllFound,
+        pluginLoaded: health?.pluginLoaded === true,
         bridgeListening: Boolean(health && health.phase !== 'stopped'),
-        pluginAuthenticated: health?.authenticated === true,
+        pluginAuthenticated: health?.authenticated === true && health.pluginLoaded === true,
+        matchSessionReady: health?.matchSessionReady === true,
+        rlbotFound: found.rlbotFound,
+        replayFound: found.replayFound,
       }),
       plugin: pluginInstallPlan(),
       bridge: health ?? {
@@ -372,6 +415,8 @@ app.whenReady().then(() => {
         port: 27401,
         phase: 'stopped' as const,
         authenticated: false,
+        pluginLoaded: false,
+        matchSessionReady: false,
         sessionId: null,
         careerId: null,
         fixtureId: null,
@@ -379,6 +424,7 @@ app.whenReady().then(() => {
       },
     }
   }
+  let selectedPlugin: string | null = null
   const seed = loadSeed()
 
   const findTeam = (sheet: string, teamId: string): RosterTeam => {
@@ -638,8 +684,42 @@ app.whenReady().then(() => {
     await bridgeReady
     return connectionSnapshot()
   })
-  ipcMain.handle('plugin:repair', () => {
-    throw new Error('Nothing was copied. rlcenter_career.dll has not been compiled, so install and repair did not change any files.')
+  ipcMain.handle('plugin:preview', async () => {
+    const choice = await dialog.showOpenDialog({
+      title: 'Choose rlcenter_career.dll',
+      properties: ['openFile'],
+      filters: [{ name: 'BakkesMod plugin', extensions: ['dll'] }],
+    })
+    if (choice.canceled || choice.filePaths.length === 0) {
+      throw new Error('No DLL was selected. Nothing was copied.')
+    }
+    const source = choice.filePaths[0]
+    const bytes = readFileSync(source)
+    const inspected = inspectPluginFile(bytes)
+    selectedPlugin = inspected.pe && inspected.marked ? source : null
+    const destination =
+      process.platform === 'win32' && process.env.APPDATA
+        ? path.join(process.env.APPDATA, 'bakkesmod', 'bakkesmod', 'plugins', 'rlcenter_career.dll')
+        : ''
+    return {
+      fileName: path.basename(source),
+      source,
+      bytes: bytes.length,
+      detail: inspected.detail,
+      destination,
+      copiesFiles: false,
+    }
+  })
+  ipcMain.handle('plugin:install', () => {
+    if (!selectedPlugin) throw new Error('Choose a valid rlcenter_career.dll before approving the copy. Nothing was written.')
+    if (process.platform !== 'win32' || !process.env.APPDATA) {
+      throw new Error('This process has no BakkesMod plugins folder. Nothing was copied.')
+    }
+    return installCareerPlugin({
+      sourcePath: selectedPlugin,
+      pluginsDir: path.join(process.env.APPDATA, 'bakkesmod', 'bakkesmod', 'plugins'),
+      approved: true,
+    })
   })
   const offlinePlan = (careerId: string) => {
     const career = getCareer(db, careerId)
@@ -696,11 +776,17 @@ app.whenReady().then(() => {
     const session = careerBridge.arm({ careerId, fixtureId: fixture.id })
     const root = process.env.APPDATA
     if (!root) throw new Error('APPDATA is not set, so the plugin session was not written.')
+    mkdirSync(path.join(root, 'bakkesmod'), { recursive: true })
     writeFileSync(
       path.join(root, 'bakkesmod', 'rlcenter_session.json'),
-      JSON.stringify({ token: session.token, fixtureId: session.fixtureId, playerName: human.displayName }),
+      JSON.stringify({ token: session.token, sessionId: session.sessionId, fixtureId: session.fixtureId, playerName: human.displayName }),
     )
-    return { armed: true, launched: false as const, fixtureId: fixture.id, detail: 'The session is armed on 127.0.0.1:27401. Rocket League was not launched by this build.' }
+    return {
+      armed: true,
+      launched: false as const,
+      fixtureId: fixture.id,
+      detail: 'The match session is armed. The plugin authenticates before this step. Rocket League and RLBot were not launched by this build.',
+    }
   })
   ipcMain.handle('bridge:mock', (_event, id: string) => runMockBridge(db, String(id)))
   ipcMain.handle('preset:get', (_event, careerId: string, personId: string) => getCarPreset(db, String(careerId), String(personId)))

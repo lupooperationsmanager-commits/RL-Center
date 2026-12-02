@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import {
   ATTRIBUTE_KEYS,
@@ -43,7 +42,7 @@ import {
   type PlayStyle,
   type SeriesLength,
 } from '@rl-center/domain'
-import { mockCancelScript, mockMatchScript, reduceBridge, type BridgeMessage } from '@rl-center/bridge-protocol'
+import { consumeMatchWitness, mockCancelScript, mockMatchScript, reduceBridge, type BridgeMessage } from '@rl-center/bridge-protocol'
 
 export type RosterTeam = {
   sheet: string
@@ -3582,32 +3581,32 @@ export function cancelMockBridge(db: DatabaseSync, careerId: string): FixtureRec
   return applyMockSession(db, career, fixture, mockCancelScript(MOCK_BRIDGE_TOKEN, fixture.id, randomUUID()), MOCK_BRIDGE_TOKEN)
 }
 
-function careerDllInstalled(): boolean {
-  if (process.platform !== 'win32') return false
-  const root = process.env.APPDATA
-  if (!root) return false
-  return existsSync(`${root}\\bakkesmod\\bakkesmod\\plugins\\rlcenter_career.dll`)
-}
-
-export function acceptPluginEvent(db: DatabaseSync, careerId: string, messages: BridgeMessage[], token: string): FixtureRecord {
+export function acceptPluginEvent(db: DatabaseSync, careerId: string, messages: BridgeMessage[], token: string, witnessId: string): FixtureRecord {
   const career = getCareer(db, careerId)
   if (!career) throw new Error('Career was not found.')
   if (!canPlayMatch(career.role)) throw new Error('This role cannot file a played match. Simulate the fixture for a career-simulation result.')
   const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled' && (item.homeTeamId == null || item.homeTeamId === career.teamId || item.opponentTeamId === career.teamId))
   if (!fixture) throw new Error('No scheduled match is saved.')
-  const outcome = reduceBridge(messages, token)
+  const witness = consumeMatchWitness(witnessId)
+  if (!witness?.connectionAuthenticated || !witness.matchArmed || !witness.sawMatchStart) {
+    throw new Error('A genuine result needs an authenticated plugin, an armed match, and a match-start event. Nothing was written.')
+  }
+  const outcome = reduceBridge(messages, token, { matchToken: witness.matchToken })
   if (outcome.status === 'rejected') throw new Error(outcome.reason)
   if (outcome.status === 'pending') throw new Error('The bridge has not finished the match.')
   if (outcome.fixtureId !== fixture.id) throw new Error('The bridge named a different match. Nothing was written.')
   const starters = assertThreeStarters(db, career.id)
+  if (!messages.some((message) => message.type === 'match-start')) {
+    throw new Error('A result needs a match-start event. Nothing was written.')
+  }
   if (outcome.status === 'result') {
     const expected = new Set(starters.map((person) => person.displayName))
     const received = new Set(outcome.players.map((player) => player.name))
     if (expected.size !== received.size || [...expected].some((name) => !received.has(name))) {
       throw new Error('The result names a player who is not in the saved lineup. Nothing was written.')
     }
-    if (!careerDllInstalled()) {
-      throw new Error('A Rocket League result was not filed. The DLL is not installed in this process, so the fixture stays scheduled.')
+    if (witness.platform !== 'win32' || process.platform !== 'win32') {
+      throw new Error('This process is not Windows. The fixture stays scheduled. A DLL file cannot make this result genuine.')
     }
   }
   db.exec('BEGIN')
@@ -3656,7 +3655,7 @@ export function acceptPluginEvent(db: DatabaseSync, careerId: string, messages: 
       kind: 'rocket_league',
       subjectId: fixture.id,
       headline: `Rocket League ${outcome.yourScore}-${outcome.opponentScore} against ${fixture.opponentName}`,
-      body: 'Accepted from the authenticated local bridge after a Windows live handshake.',
+      body: 'Verified local session after plugin authentication, match-start, and match-result. A DLL file was not the authorization.',
       createdOn: career.currentDay,
       key: `rocket:${fixture.id}`,
     })

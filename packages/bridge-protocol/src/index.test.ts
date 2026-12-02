@@ -40,17 +40,24 @@ describe('bridge protocol', () => {
     const ready = {
       platform: 'win32',
       launcher: 'steam',
+      launcherInstalled: true,
       rocketLeagueFound: true,
       rocketLeagueRunning: true,
       bakkesModFound: true,
       pluginDllFound: true,
+      pluginLoaded: true,
       bridgeListening: true,
       pluginAuthenticated: true,
+      matchSessionReady: false,
+      rlbotFound: false,
+      replayFound: false,
     }
     expect(probeConnections({ ...ready, platform: 'linux' }).playReady).toBe(false)
     expect(probeConnections({ ...ready, pluginAuthenticated: false }).playReady).toBe(false)
+    expect(probeConnections({ ...ready, pluginLoaded: false }).playReady).toBe(false)
     expect(probeConnections({ ...ready, pluginDllFound: false }).playReady).toBe(false)
     expect(probeConnections({ ...ready, bridgeListening: false }).playReady).toBe(false)
     expect(probeConnections(ready).playReady).toBe(true)
+    expect(probeConnections(ready).probes.find((probe) => probe.name === 'Match session')?.detail).toMatch(/not armed/)
   })
 })
