@@ -22,7 +22,7 @@ cmake --build build --config Release
 
 The CMake target links `lib/pluginsdk.lib`, which is the library in the public SDK. The source uses `HookEventWithCaller<ServerWrapper>`, `UnhookEvent`, `GetPRIs`, `GetTeams`, `GetScore`, and the PRI match counters. Those signatures were checked against a local clone of https://github.com/bakkesmodorg/BakkesModSDK. The clone is not in this repository. This Linux machine did not compile the DLL.
 
-Windows CI run 46805779852 compiled the plugin that was on commit `c305036`. The connection and match tokens were split after that run, so that artifact does not contain the newer plugin. A new Windows compile is required before installation. A compiled DLL is not a played match. The installer script remains unsigned and has not been compiled.
+Windows CI run 46817331574 compiled the plugin from commit `94e1f08`, including the separate connection and match tokens, and uploaded the `rlcenter_career` artifact (35,740 bytes). Use that artifact, not the earlier one from run 46805779852. A compiled DLL is not a played match. The installer script remains unsigned and has not been compiled.
 
 ## RLBot
 
