@@ -631,6 +631,16 @@ td button { background: #d7dde6; color: #1c2430; border: 0; padding: 6px 8px; ma
 
 .portrait img { width: 100%; height: 100%; object-fit: cover; }
 
+.editor-screen { min-height: 0; }
+.editor-form { display: grid; gap: 8px; margin: 8px 0 14px; }
+.editor-form label { display: grid; gap: 4px; font-size: 13px; }
+.editor-form input, .editor-form select { background: #101722; color: white; border: 1px solid rgba(190, 214, 232, 0.28); padding: 8px; }
+.player-option { display: flex; gap: 12px; align-items: center; text-align: left; }
+.player-option small { display: block; color: var(--silver); }
+.attribute-grid { display: grid; grid-template-columns: 1fr 72px; gap: 4px 10px; max-height: 180px; overflow: auto; padding-right: 4px; }
+.attribute-grid label { display: contents; }
+.check-row { grid-template-columns: 18px 1fr; align-items: center; }
+
 .squad-layout { display: grid; grid-template-columns: 1.35fr 0.75fr; gap: 16px; }
 .squad-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .squad-head .mark { width: 92px; height: 48px; }

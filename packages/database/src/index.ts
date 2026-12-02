@@ -3,18 +3,21 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   ATTRIBUTE_KEYS,
   CAREER_REFERENCE_DAY,
+  PLAYSTYLES,
   STARTING_TEAM_CASH_CENTS,
   STARTING_TRANSFER_BUDGET_CENTS,
   STARTING_WAGE_BUDGET_WEEKLY_CENTS,
   addDays,
   addMonths,
   attributesAround,
+  clampRating,
   canEditLineup,
   canEditPersonRating,
   canOfferContract,
   canSpendClubMoney,
   estimateOvr,
   expectedMonthlyCents,
+  hashName,
   isPlayerRole,
   judgeOffer,
   estimatePlaystyle,
@@ -306,6 +309,41 @@ function migrate(db: DatabaseSync): void {
       created_on TEXT NOT NULL,
       decided_on TEXT
     );
+    CREATE TABLE IF NOT EXISTS editor_clubs (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      abbreviation TEXT NOT NULL,
+      region TEXT NOT NULL,
+      league TEXT NOT NULL,
+      sheet TEXT NOT NULL,
+      source_team_id TEXT,
+      status TEXT NOT NULL,
+      logo_path TEXT,
+      cash_cents INTEGER NOT NULL,
+      worth_cents INTEGER NOT NULL,
+      created_on TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS editor_players (
+      id TEXT PRIMARY KEY,
+      club_id TEXT,
+      signed_career_id TEXT,
+      display_name TEXT NOT NULL,
+      country TEXT,
+      ovr INTEGER NOT NULL,
+      potential INTEGER NOT NULL,
+      playstyle TEXT NOT NULL,
+      attributes_json TEXT NOT NULL,
+      availability TEXT NOT NULL,
+      portrait_path TEXT,
+      rating_provenance TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS editor_news (
+      id TEXT PRIMARY KEY,
+      created_on TEXT NOT NULL,
+      headline TEXT NOT NULL,
+      body TEXT NOT NULL,
+      kind TEXT NOT NULL
+    );
   `)
   const existing = db.prepare('SELECT version FROM schema_migrations WHERE version = 1').get()
   if (!existing) {
@@ -323,7 +361,13 @@ function migrate(db: DatabaseSync): void {
   if (!version4) {
     db.prepare('INSERT INTO schema_migrations (version) VALUES (4)').run()
   }
+  const version5 = db.prepare('SELECT version FROM schema_migrations WHERE version = 5').get()
+  if (!version5) {
+    db.prepare('INSERT INTO schema_migrations (version) VALUES (5)').run()
+  }
   ensureColumn(db, 'accounts', 'person_id', 'ALTER TABLE accounts ADD COLUMN person_id TEXT')
+  ensureColumn(db, 'people', 'shots', 'ALTER TABLE people ADD COLUMN shots INTEGER NOT NULL DEFAULT 0')
+  ensureColumn(db, 'people', 'editor_player_id', 'ALTER TABLE people ADD COLUMN editor_player_id TEXT')
   ensureColumn(db, 'fixtures', 'home_team_id', 'ALTER TABLE fixtures ADD COLUMN home_team_id TEXT')
   ensureColumn(db, 'fixtures', 'home_team_name', 'ALTER TABLE fixtures ADD COLUMN home_team_name TEXT')
   ensureColumn(db, 'fixtures', 'round', `ALTER TABLE fixtures ADD COLUMN round TEXT NOT NULL DEFAULT 'group'`)
@@ -373,12 +417,24 @@ export function getCareer(db: DatabaseSync, id: string): CareerRecord | null {
   return row ? mapCareer(row) : null
 }
 
+export type PlayerBlueprint = {
+  editorPlayerId: string | null
+  displayName: string
+  country: string | null
+  ovr: number
+  potential: number
+  playstyle: PlayStyle
+  attributes: Record<AttributeKey, number>
+  portraitPath: string | null
+}
+
 export function createCareer(
   db: DatabaseSync,
   input: CreateCareerInput,
   team: RosterTeam,
   nowIso = new Date().toISOString(),
   otherTeams: Array<{ team: string; teamId: string; hasPlayers?: boolean }> = [],
+  options: { openingCashCents?: number; blueprints?: PlayerBlueprint[] } = {},
 ): CareerRecord {
   const parsed = parseCreateCareer(input)
   if (parsed.teamId !== team.teamId || parsed.sheet !== team.sheet) {
@@ -419,6 +475,8 @@ export function createCareer(
       nowIso,
       nowIso,
     )
+    const openingCash = options.openingCashCents ?? STARTING_TEAM_CASH_CENTS
+    if (!Number.isInteger(openingCash) || openingCash < 0) throw new Error('Starting funds must be a non-negative integer number of cents.')
     const teamCash = randomUUID()
     const playerCash = randomUUID()
     const equity = randomUUID()
@@ -440,8 +498,8 @@ export function createCareer(
       `INSERT INTO journal_lines (id, entry_id, account_id, debit_cents, credit_cents)
        VALUES (?, ?, ?, ?, ?)`,
     )
-    insertLine.run(randomUUID(), entryId, teamCash, STARTING_TEAM_CASH_CENTS, 0)
-    insertLine.run(randomUUID(), entryId, equity, 0, STARTING_TEAM_CASH_CENTS)
+    insertLine.run(randomUUID(), entryId, teamCash, openingCash, 0)
+    insertLine.run(randomUUID(), entryId, equity, 0, openingCash)
     seedSquad(db, id, {
       role: parsed.role,
       characterName: parsed.characterName,
@@ -450,6 +508,7 @@ export function createCareer(
       players: team.players,
       currentDay: day,
       opponent: otherTeams.find((item) => item.hasPlayers !== false) ?? null,
+      blueprints: options.blueprints ?? [],
     })
     ensureCompetition(db, id, otherTeams)
     ensureSeason(db, id)
@@ -588,6 +647,7 @@ export type PersonRecord = {
   goals: number
   assists: number
   saves: number
+  shots: number
   attributes: Record<AttributeKey, number>
 }
 
@@ -631,6 +691,8 @@ type PersonRow = {
   goals: number
   assists: number
   saves: number
+  shots: number
+  editor_player_id: string | null
 }
 
 function writeAttributes(db: DatabaseSync, personId: string, attributes: Record<AttributeKey, number>): void {
@@ -671,6 +733,7 @@ function mapPerson(db: DatabaseSync, row: PersonRow): PersonRecord {
     goals: row.goals,
     assists: row.assists,
     saves: row.saves,
+    shots: row.shots ?? 0,
     attributes: readAttributes(db, row.id),
   }
 }
@@ -723,20 +786,31 @@ function seedSquad(
     players: string[]
     currentDay: string
     opponent: { team: string; teamId: string } | null
+    blueprints?: PlayerBlueprint[]
   },
 ): void {
   input.players.forEach((name, index) => {
-    const ovr = estimateOvr(name)
-    insertPerson(db, careerId, {
+    const blueprint = input.blueprints?.find((item) => item.displayName === name)
+    const ovr = blueprint?.ovr ?? estimateOvr(name)
+    const id = insertPerson(db, careerId, {
       kind: 'imported',
       displayName: name,
-      country: null,
+      country: blueprint?.country ?? null,
       starterSlot: index < 3 ? index : null,
       ovr,
-      potential: estimatePotential(name, ovr),
-      playstyle: estimatePlaystyle(name),
-      ratingProvenance: 'rl_center_estimate',
+      potential: blueprint?.potential ?? estimatePotential(name, ovr),
+      playstyle: blueprint?.playstyle ?? estimatePlaystyle(name),
+      ratingProvenance: blueprint ? 'user_selected' : 'rl_center_estimate',
     })
+    if (blueprint) {
+      writeAttributes(db, id, blueprint.attributes)
+      if (blueprint.portraitPath) {
+        db.prepare(`UPDATE people SET portrait_path = ?, portrait_status = 'user_upload' WHERE id = ?`).run(blueprint.portraitPath, id)
+      }
+      if (blueprint.editorPlayerId) {
+        db.prepare('UPDATE people SET editor_player_id = ? WHERE id = ?').run(blueprint.editorPlayerId, id)
+      }
+    }
   })
   if (input.startingRating !== null || input.role === 'road_to_champion' || input.role === 'gm_player') {
     const ovr = input.startingRating ?? 60
@@ -920,6 +994,34 @@ export function simulateNextFixture(db: DatabaseSync, careerId: string): Fixture
   return updated
 }
 
+function awardUserStats(
+  db: DatabaseSync,
+  starters: PersonRecord[],
+  yourScore: number,
+  opponentScore: number,
+  seed: string,
+  won: boolean,
+): void {
+  if (starters.length === 0) return
+  const goals = starters.map(() => 0)
+  for (let goal = 0; goal < yourScore; goal += 1) goals[hashName(`${seed}:goal:${goal}`) % starters.length] += 1
+  const assists = starters.map(() => 0)
+  for (let goal = 0; goal < yourScore; goal += 1) {
+    if (starters.length < 2 || hashName(`${seed}:assist-roll:${goal}`) % 2 === 0) continue
+    const scorer = hashName(`${seed}:goal:${goal}`) % starters.length
+    let index = hashName(`${seed}:assist:${goal}`) % starters.length
+    if (index === scorer) index = (index + 1) % starters.length
+    assists[index] += 1
+  }
+  starters.forEach((person, index) => {
+    const shots = goals[index] + 1 + (hashName(`${seed}:shot:${index}`) % 3)
+    const saves = hashName(`${seed}:save:${person.id}`) % Math.max(1, opponentScore + 2)
+    db.prepare(
+      'UPDATE people SET games = games + 1, wins = wins + ?, goals = goals + ?, assists = assists + ?, saves = saves + ?, shots = shots + ? WHERE id = ?',
+    ).run(won ? 1 : 0, goals[index], assists[index], saves, shots, person.id)
+  })
+}
+
 function resolveUserMatch(db: DatabaseSync, career: CareerRecord, fixture: FixtureRecord): void {
   const starters = listPeople(db, career.id).filter((person) => person.starterSlot !== null && person.kind !== 'staff')
   const yourOvr = starters.length
@@ -932,12 +1034,7 @@ function resolveUserMatch(db: DatabaseSync, career: CareerRecord, fixture: Fixtu
     fixture.id,
   )
   const won = score.yours > score.opponent
-  starters.forEach((person, index) => {
-    const goals = index === 0 ? score.yours : 0
-    db.prepare(
-      'UPDATE people SET games = games + 1, wins = wins + ?, goals = goals + ?, assists = assists + ?, saves = saves + 1 WHERE id = ?',
-    ).run(won ? 1 : 0, goals, index === 1 ? Math.min(score.yours, 1) : 0, person.id)
-  })
+  awardUserStats(db, starters, score.yours, score.opponent, `${career.id}:${fixture.id}`, won)
   if (won) developStarters(db, career.id)
   const homeId = fixture.homeTeamId ?? career.teamId
   const homeName = fixture.homeTeamName ?? career.teamName
@@ -2191,6 +2288,416 @@ export function askCeo(db: DatabaseSync, careerId: string, kind: 'budget' | 'cas
   const decision = listBoardDecisions(db, careerId).find((item) => item.id === id)
   if (!decision) throw new Error('The CEO decision was not saved.')
   return decision
+}
+
+export type EditorClub = {
+  id: string
+  name: string
+  abbreviation: string
+  region: string
+  league: string
+  sheet: string
+  sourceTeamId: string | null
+  status: 'active' | 'archived'
+  logoPath: string | null
+  cashCents: number
+  worthCents: number
+  createdOn: string
+}
+
+export type EditorPlayer = {
+  id: string
+  clubId: string | null
+  signedCareerId: string | null
+  displayName: string
+  country: string | null
+  ovr: number
+  potential: number
+  playstyle: PlayStyle
+  attributes: Record<AttributeKey, number>
+  availability: 'active' | 'free_agent' | 'retired' | 'returning'
+  portraitPath: string | null
+  ratingProvenance: 'user_selected' | 'user_edited'
+}
+
+export type EditorNews = {
+  id: string
+  createdOn: string
+  headline: string
+  body: string
+  kind: string
+}
+
+const AVAILABILITY = ['active', 'free_agent', 'retired', 'returning'] as const
+
+function editorNews(db: DatabaseSync, headline: string, body: string): void {
+  db.prepare('INSERT INTO editor_news (id, created_on, headline, body, kind) VALUES (?, ?, ?, ?, ?)').run(
+    randomUUID(),
+    CAREER_REFERENCE_DAY,
+    headline,
+    body,
+    'in_universe_generated',
+  )
+}
+
+function clubMoney(cents: number, label: string): number {
+  if (!Number.isInteger(cents) || cents < 0 || cents > 5_000_000_000) {
+    throw new Error(`${label} must be a non-negative integer number of cents.`)
+  }
+  return cents
+}
+
+function mapEditorClub(row: {
+  id: string
+  name: string
+  abbreviation: string
+  region: string
+  league: string
+  sheet: string
+  source_team_id: string | null
+  status: 'active' | 'archived'
+  logo_path: string | null
+  cash_cents: number
+  worth_cents: number
+  created_on: string
+}): EditorClub {
+  return {
+    id: row.id,
+    name: row.name,
+    abbreviation: row.abbreviation,
+    region: row.region,
+    league: row.league,
+    sheet: row.sheet,
+    sourceTeamId: row.source_team_id,
+    status: row.status,
+    logoPath: row.logo_path,
+    cashCents: row.cash_cents,
+    worthCents: row.worth_cents,
+    createdOn: row.created_on,
+  }
+}
+
+function mapEditorPlayer(row: {
+  id: string
+  club_id: string | null
+  signed_career_id: string | null
+  display_name: string
+  country: string | null
+  ovr: number
+  potential: number
+  playstyle: PlayStyle
+  attributes_json: string
+  availability: EditorPlayer['availability']
+  portrait_path: string | null
+  rating_provenance: 'user_selected' | 'user_edited'
+}): EditorPlayer {
+  const parsed = JSON.parse(row.attributes_json) as Record<string, number>
+  const attributes = {} as Record<AttributeKey, number>
+  for (const key of ATTRIBUTE_KEYS) attributes[key] = clampRating(parsed[key] ?? 0)
+  return {
+    id: row.id,
+    clubId: row.club_id,
+    signedCareerId: row.signed_career_id,
+    displayName: row.display_name,
+    country: row.country,
+    ovr: row.ovr,
+    potential: row.potential,
+    playstyle: row.playstyle,
+    attributes,
+    availability: row.availability,
+    portraitPath: row.portrait_path,
+    ratingProvenance: row.rating_provenance,
+  }
+}
+
+export function listEditorClubs(db: DatabaseSync): EditorClub[] {
+  const rows = db.prepare('SELECT * FROM editor_clubs ORDER BY status, name').all() as Parameters<typeof mapEditorClub>[0][]
+  return rows.map((row) => mapEditorClub(row))
+}
+
+export function listEditorPlayers(db: DatabaseSync, clubId?: string | null): EditorPlayer[] {
+  const rows = (
+    clubId
+      ? db.prepare('SELECT * FROM editor_players WHERE club_id = ? ORDER BY display_name').all(clubId)
+      : db.prepare('SELECT * FROM editor_players ORDER BY display_name').all()
+  ) as Parameters<typeof mapEditorPlayer>[0][]
+  return rows.map((row) => mapEditorPlayer(row))
+}
+
+export function listEditorNews(db: DatabaseSync): EditorNews[] {
+  const rows = db.prepare('SELECT * FROM editor_news ORDER BY created_on DESC, id DESC').all() as Array<{
+    id: string
+    created_on: string
+    headline: string
+    body: string
+    kind: string
+  }>
+  return rows.map((row) => ({ id: row.id, createdOn: row.created_on, headline: row.headline, body: row.body, kind: row.kind }))
+}
+
+export function createEditorClub(
+  db: DatabaseSync,
+  input: {
+    name: string
+    abbreviation: string
+    region: string
+    league: string
+    sheet: string
+    cashCents: number
+    worthCents: number
+  },
+): EditorClub {
+  const name = input.name.trim()
+  const abbreviation = input.abbreviation.trim().toUpperCase()
+  const region = input.region.trim()
+  const sheet = input.sheet.trim()
+  if (name.length < 2 || name.length > 48) throw new Error('Club name must be 2 to 48 characters.')
+  if (abbreviation.length < 2 || abbreviation.length > 4) throw new Error('Abbreviation must be 2 to 4 letters.')
+  if (region.length < 2 || region.length > 32) throw new Error('Choose a region.')
+  if (input.league !== 'RLCS' && input.league !== 'CRL') throw new Error('Choose RLCS or CRL.')
+  if (!sheet) throw new Error('Choose which season snapshot this club belongs beside.')
+  const id = randomUUID()
+  db.prepare(
+    `INSERT INTO editor_clubs (
+      id, name, abbreviation, region, league, sheet, source_team_id, status, logo_path, cash_cents, worth_cents, created_on
+    ) VALUES (?, ?, ?, ?, ?, ?, NULL, 'active', NULL, ?, ?, ?)`,
+  ).run(id, name, abbreviation, region, input.league, sheet, clubMoney(input.cashCents, 'Starting funds'), clubMoney(input.worthCents, 'Estimated worth'), CAREER_REFERENCE_DAY)
+  editorNews(db, `${name} joins the career world`, `Simulated club ${name} was created. The 2026 and 2027 source snapshots were not changed.`)
+  const club = listEditorClubs(db).find((item) => item.id === id)
+  if (!club) throw new Error('The club was not saved.')
+  return club
+}
+
+export function updateEditorClub(
+  db: DatabaseSync,
+  clubId: string,
+  input: {
+    name: string
+    abbreviation: string
+    region: string
+    league: string
+    sheet: string
+    cashCents: number
+    worthCents: number
+  },
+): EditorClub {
+  const current = listEditorClubs(db).find((item) => item.id === clubId)
+  if (!current) throw new Error('Club was not found.')
+  if (current.status !== 'active') throw new Error('An archived club stays unchanged so its history remains searchable.')
+  const created = createEditorClub(db, input)
+  db.prepare('DELETE FROM editor_clubs WHERE id = ?').run(created.id)
+  db.prepare('DELETE FROM editor_news WHERE headline = ? AND body LIKE ?').run(
+    `${created.name} joins the career world`,
+    `%${created.name} was created%`,
+  )
+  db.prepare(
+    `UPDATE editor_clubs
+     SET name = ?, abbreviation = ?, region = ?, league = ?, sheet = ?, cash_cents = ?, worth_cents = ?
+     WHERE id = ?`,
+  ).run(created.name, created.abbreviation, created.region, created.league, created.sheet, created.cashCents, created.worthCents, clubId)
+  const club = listEditorClubs(db).find((item) => item.id === clubId)
+  if (!club) throw new Error('The club was not saved.')
+  return club
+}
+
+export function replaceEditorClub(
+  db: DatabaseSync,
+  original: { name: string; abbreviation: string; region: string; league: string; sheet: string; teamId: string },
+  replacement: {
+    name: string
+    abbreviation: string
+    region: string
+    league: string
+    sheet: string
+    cashCents: number
+    worthCents: number
+  },
+  confirmed: boolean,
+): EditorClub {
+  if (confirmed !== true) throw new Error('Replacing a club needs confirmation. The old identity is archived.')
+  const sourceId = original.teamId.trim()
+  const sourceName = original.name.trim()
+  if (!sourceId || !sourceName) throw new Error('Choose the club identity to archive.')
+  const already = listEditorClubs(db).find((club) => club.status === 'archived' && club.sourceTeamId === sourceId && club.name === sourceName)
+  if (!already) {
+    db.prepare(
+      `INSERT INTO editor_clubs (
+        id, name, abbreviation, region, league, sheet, source_team_id, status, logo_path, cash_cents, worth_cents, created_on
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'archived', NULL, 0, 0, ?)`,
+    ).run(
+      randomUUID(),
+      sourceName,
+      original.abbreviation.trim().toUpperCase().slice(0, 4) || 'OLD',
+      original.region,
+      original.league,
+      original.sheet,
+      sourceId,
+      CAREER_REFERENCE_DAY,
+    )
+  }
+  db.prepare(`UPDATE editor_clubs SET status = 'archived' WHERE source_team_id = ? AND status = 'active'`).run(sourceId)
+  const next = createEditorClub(db, replacement)
+  db.prepare('UPDATE editor_clubs SET source_team_id = ? WHERE id = ?').run(sourceId, next.id)
+  editorNews(
+    db,
+    `${sourceName} archived`,
+    `Simulated replacement: ${next.name} takes the active slot. ${sourceName} remains searchable as an archived identity. The source snapshot file was not edited.`,
+  )
+  const club = listEditorClubs(db).find((item) => item.id === next.id)
+  if (!club) throw new Error('The replacement club was not saved.')
+  return club
+}
+
+function readAttributesInput(raw: Record<string, number> | undefined, name: string, ovr: number): Record<AttributeKey, number> {
+  const base = attributesAround(name, ovr)
+  if (!raw) return base
+  const attributes = {} as Record<AttributeKey, number>
+  for (const key of ATTRIBUTE_KEYS) attributes[key] = clampRating(raw[key] ?? base[key])
+  return attributes
+}
+
+export function createEditorPlayer(
+  db: DatabaseSync,
+  input: {
+    clubId: string | null
+    displayName: string
+    country: string
+    ovr: number
+    potential: number
+    playstyle: string
+    availability: string
+    attributes?: Record<string, number>
+  },
+): EditorPlayer {
+  const name = input.displayName.trim()
+  const country = input.country.trim()
+  if (name.length < 1 || name.length > 32) throw new Error('Player name must be 1 to 32 characters.')
+  if (country.length < 1 || country.length > 48) throw new Error('Choose a nationality.')
+  if (!Number.isInteger(input.ovr) || input.ovr < 0 || input.ovr > 100) throw new Error('Rating must be an integer from 0 to 100.')
+  if (!Number.isInteger(input.potential) || input.potential < input.ovr || input.potential > 100) {
+    throw new Error('Potential must be an integer from the rating up to 100.')
+  }
+  if (!(PLAYSTYLES as readonly string[]).includes(input.playstyle)) throw new Error('Choose one of the seven playstyles.')
+  if (!(AVAILABILITY as readonly string[]).includes(input.availability)) throw new Error('Choose active, free agent, retired, or returning.')
+  let clubId = input.clubId
+  if (input.availability === 'retired' || input.availability === 'free_agent') clubId = null
+  if (clubId) {
+    const club = listEditorClubs(db).find((item) => item.id === clubId && item.status === 'active')
+    if (!club) throw new Error('Choose an active club.')
+  }
+  const attributes = readAttributesInput(input.attributes, name, input.ovr)
+  const id = randomUUID()
+  db.prepare(
+    `INSERT INTO editor_players (
+      id, club_id, signed_career_id, display_name, country, ovr, potential, playstyle, attributes_json, availability, portrait_path, rating_provenance
+    ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, 'user_selected')`,
+  ).run(id, clubId, name, country, input.ovr, input.potential, input.playstyle, JSON.stringify(attributes), input.availability)
+  editorNews(db, `${name} created`, `Simulated player ${name} was added with an RL center rating of ${input.ovr}. This is not an official Rocket League rating.`)
+  const player = listEditorPlayers(db).find((item) => item.id === id)
+  if (!player) throw new Error('The player was not saved.')
+  return player
+}
+
+export function updateEditorPlayer(
+  db: DatabaseSync,
+  playerId: string,
+  input: {
+    displayName: string
+    country: string
+    ovr: number
+    potential: number
+    playstyle: string
+    availability: string
+    attributes?: Record<string, number>
+  },
+): EditorPlayer {
+  const current = listEditorPlayers(db).find((item) => item.id === playerId)
+  if (!current) throw new Error('Player was not found.')
+  const draft = createEditorPlayer(db, { ...input, clubId: current.clubId })
+  db.prepare('DELETE FROM editor_players WHERE id = ?').run(draft.id)
+  db.prepare('DELETE FROM editor_news WHERE body = ?').run(
+    `Simulated player ${draft.displayName} was added with an RL center rating of ${draft.ovr}. This is not an official Rocket League rating.`,
+  )
+  let clubId = current.clubId
+  if (draft.availability === 'retired' || draft.availability === 'free_agent') clubId = null
+  db.prepare(
+    `UPDATE editor_players
+     SET club_id = ?, display_name = ?, country = ?, ovr = ?, potential = ?, playstyle = ?, attributes_json = ?, availability = ?, rating_provenance = 'user_edited'
+     WHERE id = ?`,
+  ).run(clubId, draft.displayName, draft.country, draft.ovr, draft.potential, draft.playstyle, JSON.stringify(draft.attributes), draft.availability, playerId)
+  const player = listEditorPlayers(db).find((item) => item.id === playerId)
+  if (!player) throw new Error('The player was not saved.')
+  return player
+}
+
+export function assignEditorPlayer(db: DatabaseSync, playerId: string, clubId: string | null): EditorPlayer {
+  const player = listEditorPlayers(db).find((item) => item.id === playerId)
+  if (!player) throw new Error('Player was not found.')
+  if (player.availability === 'retired') throw new Error('Mark a retired player as returning before adding them to a roster.')
+  if (clubId) {
+    const club = listEditorClubs(db).find((item) => item.id === clubId && item.status === 'active')
+    if (!club) throw new Error('Choose an active club.')
+    db.prepare(`UPDATE editor_players SET club_id = ?, availability = 'active' WHERE id = ?`).run(clubId, playerId)
+    editorNews(db, `${player.displayName} joins ${club.name}`, `Simulated roster move. ${player.displayName} is on ${club.name} only.`)
+  } else {
+    db.prepare(`UPDATE editor_players SET club_id = NULL, availability = 'free_agent' WHERE id = ?`).run(playerId)
+    editorNews(db, `${player.displayName} is a free agent`, 'Simulated release. The player is not on an active club roster.')
+  }
+  const updated = listEditorPlayers(db).find((item) => item.id === playerId)
+  if (!updated) throw new Error('The roster move was not saved.')
+  return updated
+}
+
+export function setEditorPortrait(db: DatabaseSync, playerId: string, relativePath: string): EditorPlayer {
+  const result = db.prepare('UPDATE editor_players SET portrait_path = ? WHERE id = ?').run(relativePath, playerId)
+  if (Number(result.changes) !== 1) throw new Error('Player was not found.')
+  const player = listEditorPlayers(db).find((item) => item.id === playerId)
+  if (!player) throw new Error('Player was not found.')
+  return player
+}
+
+export function createCareerFromEditor(
+  db: DatabaseSync,
+  input: CreateCareerInput,
+  clubId: string,
+  nowIso = new Date().toISOString(),
+  otherTeams: Array<{ team: string; teamId: string; hasPlayers?: boolean }> = [],
+): CareerRecord {
+  const club = listEditorClubs(db).find((item) => item.id === clubId && item.status === 'active')
+  if (!club) throw new Error('Choose an active club.')
+  const roster = listEditorPlayers(db, club.id).filter((player) => player.availability === 'active' || player.availability === 'returning')
+  if (roster.length === 0) throw new Error('Add an active player before starting a career with this club.')
+  const taken = roster.find((player) => player.signedCareerId)
+  if (taken) throw new Error(`${taken.displayName} is already signed to another career.`)
+  const season = club.sheet.includes('2026') ? '2026' : '2027'
+  const team: RosterTeam = {
+    sheet: club.sheet,
+    league: club.league,
+    season,
+    event: 'Career editor club',
+    region: club.region,
+    team: club.name,
+    teamId: `editor:${club.id}`,
+    players: roster.map((player) => player.displayName),
+    rosterStatus: 'editor',
+    eventParticipation: 'simulated',
+  }
+  const career = createCareer(db, { ...input, sheet: club.sheet, teamId: team.teamId }, team, nowIso, otherTeams, {
+    openingCashCents: club.cashCents,
+    blueprints: roster.map((player) => ({
+      editorPlayerId: player.id,
+      displayName: player.displayName,
+      country: player.country,
+      ovr: player.ovr,
+      potential: player.potential,
+      playstyle: player.playstyle,
+      attributes: player.attributes,
+      portraitPath: player.portraitPath,
+    })),
+  })
+  const mark = db.prepare('UPDATE editor_players SET signed_career_id = ? WHERE id = ? AND signed_career_id IS NULL')
+  for (const player of roster) mark.run(career.id, player.id)
+  return career
 }
 
 export function getSetting(db: DatabaseSync, key: string): string | null {

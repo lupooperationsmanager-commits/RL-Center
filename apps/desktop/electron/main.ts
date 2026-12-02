@@ -6,6 +6,9 @@ import {
   accountBalances,
   advanceCareerDay,
   createCareer,
+  createCareerFromEditor,
+  createEditorClub,
+  createEditorPlayer,
   deleteCareer,
   askCeo,
   ensureCompetition,
@@ -27,16 +30,24 @@ import {
   getSetting,
   journalLines,
   listCareers,
+  listEditorClubs,
+  listEditorNews,
+  listEditorPlayers,
   listFixtures,
   listNotifications,
   listPeople,
   openDatabase,
   renameCareer,
+  replaceEditorClub,
+  setEditorPortrait,
   rolloverSeason,
   setPersonOvr,
   setPortraitPath,
   setSetting,
   setStarter,
+  updateEditorClub,
+  updateEditorPlayer,
+  assignEditorPlayer,
   simulateNextFixture,
   touchCareer,
   type CareerRecord,
@@ -212,6 +223,18 @@ async function captureScreens(win: BrowserWindow, directory: string): Promise<vo
     await waitForText('Season 2')
     await settle()
     await shot('11-champion.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openEditorDemo()`)
+    await waitForText('Northline')
+    await waitForText('Kite')
+    await waitForText('Rating 88')
+    await settle()
+    await shot('12-editor.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openEditorCareer()`)
+    await waitForText('Squad list')
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="player-kite"]')?.click()`)
+    await waitForText('created in the Career Editor')
+    await settle()
+    await shot('13-player-progress.png')
     app.exit(0)
   } catch (error) {
     console.error(error)
@@ -239,7 +262,7 @@ app.whenReady().then(() => {
     ].map((entry) => ({ team: entry.team, teamId: entry.teamId, hasPlayers: entry.players.length > 0 }))
   }
 
-  const portraitUrl = (person: PersonRecord): string | null => {
+  const portraitUrl = (person: { portraitPath: string | null }): string | null => {
     if (!person.portraitPath || person.portraitPath.includes('..') || path.isAbsolute(person.portraitPath)) return null
     const full = path.resolve(userData, person.portraitPath)
     const root = path.resolve(userData, 'portraits')
@@ -282,6 +305,59 @@ app.whenReady().then(() => {
   ipcMain.handle('careers:create', (_event, input: CreateCareerInput) => {
     const team = findTeam(String(input?.sheet ?? ''), String(input?.teamId ?? ''))
     const career = createCareer(db, input, team, new Date().toISOString(), peersFor(team.sheet, team.region, team.teamId))
+    careerFile(career)
+    return career
+  })
+  const editorPlayerView = (player: ReturnType<typeof listEditorPlayers>[number]) => ({
+    ...player,
+    portraitDataUrl: portraitUrl(player),
+  })
+  ipcMain.handle('editor:clubs', () => listEditorClubs(db))
+  ipcMain.handle('editor:players', () => listEditorPlayers(db).map((player) => editorPlayerView(player)))
+  ipcMain.handle('editor:news', () => listEditorNews(db))
+  ipcMain.handle('editor:createClub', (_event, input: unknown) => createEditorClub(db, input as Parameters<typeof createEditorClub>[1]))
+  ipcMain.handle('editor:updateClub', (_event, id: string, input: unknown) => updateEditorClub(db, String(id), input as Parameters<typeof updateEditorClub>[2]))
+  ipcMain.handle('editor:replaceClub', (_event, original: unknown, replacement: unknown, confirmed: boolean) =>
+    replaceEditorClub(db, original as Parameters<typeof replaceEditorClub>[1], replacement as Parameters<typeof replaceEditorClub>[2], confirmed === true),
+  )
+  ipcMain.handle('editor:createPlayer', (_event, input: unknown) => editorPlayerView(createEditorPlayer(db, input as Parameters<typeof createEditorPlayer>[1])))
+  ipcMain.handle('editor:updatePlayer', (_event, id: string, input: unknown) =>
+    editorPlayerView(updateEditorPlayer(db, String(id), input as Parameters<typeof updateEditorPlayer>[2])),
+  )
+  ipcMain.handle('editor:assign', (_event, playerId: string, clubId: string | null) =>
+    editorPlayerView(assignEditorPlayer(db, String(playerId), clubId ? String(clubId) : null)),
+  )
+  ipcMain.handle('editor:portrait', (_event, playerId: string, encoded: string) => {
+    if (typeof encoded !== 'string') throw new Error('Choose a PNG, JPG, or WEBP image.')
+    const raw = encoded.includes(',') ? encoded.slice(encoded.indexOf(',') + 1) : encoded
+    const bytes = Uint8Array.from(Buffer.from(raw, 'base64'))
+    const kind = sniffImage(bytes)
+    if (!kind) throw new Error('Choose a PNG, JPG, or WEBP image under 2 MB.')
+    const relative = path.join('portraits', `editor-${String(playerId)}.${kind === 'jpg' ? 'jpg' : kind}`)
+    mkdirSync(path.join(userData, 'portraits'), { recursive: true })
+    writeFileSync(path.join(userData, relative), bytes)
+    return editorPlayerView(setEditorPortrait(db, String(playerId), relative.split(path.sep).join('/')))
+  })
+  ipcMain.handle('editor:start', (_event, clubId: string) => {
+    const club = listEditorClubs(db).find((item) => item.id === String(clubId) && item.status === 'active')
+    if (!club) throw new Error('Choose an active club.')
+    const career = createCareerFromEditor(
+      db,
+      {
+        name: `${club.name} career`,
+        role: 'general_manager',
+        characterName: 'Lupo',
+        country: 'France',
+        sheet: club.sheet,
+        teamId: `editor:${club.id}`,
+        seriesLength: 'shortened',
+        difficulty: 'professional',
+        startingRating: null,
+      },
+      club.id,
+      new Date().toISOString(),
+      peersFor(club.sheet, club.region, `editor:${club.id}`),
+    )
     careerFile(career)
     return career
   })
