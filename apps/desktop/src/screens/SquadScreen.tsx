@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ATTRIBUTE_KEYS,
   ATTRIBUTE_LABEL,
@@ -6,13 +6,16 @@ import {
   RATING_PROVENANCE_LABEL,
   canEditLineup,
   canEditPersonRating,
+  canOfferContract,
   canUploadPortrait,
+  formatMoney,
+  isPlayerRole,
   pairChemistry,
   teamChemistry,
   type AttributeKey,
   type PlayStyle,
 } from '@rl-center/domain'
-import type { Career, Fixture, Person } from '../api'
+import type { Career, ContractRecord, ContractTerms, Fixture, Person } from '../api'
 import { api } from '../api'
 import { crlMarkUrl, rlcsMarkUrl } from '../branding'
 
@@ -138,17 +141,19 @@ export function SquadApp({
                 <span>
                   <strong>{person.displayName}</strong>
                   <small>
-                    OVR {person.ovr} · {person.kind === 'created' ? 'Your player, unassigned' : 'Bench'}
+                    OVR {person.ovr} · {person.kind === 'created' ? 'Your player, unassigned' : person.kind === 'staff' ? 'Created staff' : 'Bench'}
                   </small>
                 </span>
               </button>
-              <div className="slot-row">
-                {([0, 1, 2] as const).map((slot) => (
-                  <button key={slot} type="button" disabled={!canEdit} onClick={() => void assign(person, slot)}>
-                    Start {slot + 1}
-                  </button>
-                ))}
-              </div>
+              {person.kind === 'staff' ? null : (
+                <div className="slot-row">
+                  {([0, 1, 2] as const).map((slot) => (
+                    <button key={slot} type="button" disabled={!canEdit} onClick={() => void assign(person, slot)}>
+                      Start {slot + 1}
+                    </button>
+                  ))}
+                </div>
+              )}
             </article>
           ))}
         </div>
@@ -207,12 +212,24 @@ export function PlayerProfile({
   onChanged: (person: Person) => void
 }) {
   const [tab, setTab] = useState<'overview' | 'attributes' | 'stats' | 'chemistry' | 'contract'>('overview')
+  const [contracts, setContracts] = useState<ContractRecord[]>([])
+  const [salary, setSalary] = useState('20000')
+  const [months, setMonths] = useState('6')
+  const [bonus, setBonus] = useState('5000')
+  const [fee, setFee] = useState('0')
   const [compareId, setCompareId] = useState('')
   const [ovr, setOvr] = useState(String(person.ovr))
   const [error, setError] = useState<string | null>(null)
   const style = styleOf(person)
   const others = people.filter((item) => item.id !== person.id)
   const compare = people.find((item) => item.id === compareId) ?? null
+  useEffect(() => {
+    void api()
+      .listContracts(career.id)
+      .then((rows) => setContracts(rows.filter((item) => item.personId === person.id)))
+      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Contracts could not be read.'))
+  }, [career.id, person.id, person.ovr])
+
   const canRate = canEditPersonRating(career.role, person.kind === 'created')
   const canPhoto = canUploadPortrait(career.role, person.kind === 'created')
   const canLineup = canEditLineup(career.role)
@@ -287,7 +304,7 @@ export function PlayerProfile({
             ['contract', 'Contract and car'],
           ] as const
         ).map(([id, label]) => (
-          <button key={id} type="button" role="tab" aria-selected={tab === id} aria-pressed={tab === id} onClick={() => setTab(id)}>
+          <button key={id} type="button" role="tab" data-testid={id === 'contract' ? 'contract-tab' : undefined} aria-selected={tab === id} aria-pressed={tab === id} onClick={() => setTab(id)}>
             {label}
           </button>
         ))}
@@ -406,23 +423,194 @@ export function PlayerProfile({
         </div>
       ) : null}
       {tab === 'contract' ? (
-        <div>
-          <h3>Contract</h3>
-          <p>No contract is saved.</p>
-          <button type="button" disabled title="Contracts are not in this build.">
-            Offer contract
-          </button>
-          <h3>Car preset</h3>
-          <p>No car preset is saved. Team decals are not forced.</p>
-          <button type="button" disabled title="No Rocket League replay is linked.">
-            View replay
-          </button>
-        </div>
+        <ContractPanel
+          career={career}
+          person={person}
+          contracts={contracts}
+          salary={salary}
+          months={months}
+          bonus={bonus}
+          fee={fee}
+          onSalary={setSalary}
+          onMonths={setMonths}
+          onBonus={setBonus}
+          onFee={setFee}
+          onError={setError}
+          onRefresh={async () => {
+            const rows = await api().listContracts(career.id)
+            setContracts(rows.filter((item) => item.personId === person.id))
+            onChanged(person)
+          }}
+        />
       ) : null}
       {error ? <p className="error">{error}</p> : null}
       <button type="button" className="ghost" onClick={onClose}>
         Back to squad
       </button>
     </section>
+  )
+}
+
+function dollarsToCents(value: string): number {
+  const parsed = Number(value)
+  if (!Number.isInteger(parsed) || parsed < 0) throw new Error('Enter a whole dollar amount.')
+  return parsed * 100
+}
+
+function ContractPanel({
+  career,
+  person,
+  contracts,
+  salary,
+  months,
+  bonus,
+  fee,
+  onSalary,
+  onMonths,
+  onBonus,
+  onFee,
+  onError,
+  onRefresh,
+}: {
+  career: Career
+  person: Person
+  contracts: ContractRecord[]
+  salary: string
+  months: string
+  bonus: string
+  fee: string
+  onSalary: (value: string) => void
+  onMonths: (value: string) => void
+  onBonus: (value: string) => void
+  onFee: (value: string) => void
+  onError: (value: string | null) => void
+  onRefresh: () => Promise<void>
+}) {
+  const active = contracts.find((item) => item.status === 'active')
+  const open = contracts.find((item) => item.status === 'offered')
+  const history = contracts.filter((item) => item.status !== 'active' && item.status !== 'offered')
+  const canOffer = canOfferContract(career.role)
+  const ownOffer = Boolean(open && person.kind === 'created' && isPlayerRole(career.role))
+
+  function terms(): ContractTerms {
+    return {
+      months: Number(months),
+      monthlySalaryCents: dollarsToCents(salary),
+      signingBonusCents: dollarsToCents(bonus),
+      transferFeeCents: dollarsToCents(fee),
+      performanceBonusCents: 0,
+      championshipBonusCents: 0,
+    }
+  }
+
+  async function run(action: () => Promise<unknown>) {
+    onError(null)
+    try {
+      await action()
+      await onRefresh()
+    } catch (caught) {
+      onError(caught instanceof Error ? caught.message : 'The contract was not saved.')
+    }
+  }
+
+  return (
+    <div>
+      <h3>Contract</h3>
+      {active ? (
+        <div>
+          <p>
+            Active contract · {active.months} months · monthly salary {formatMoney(active.monthlySalaryCents)}
+          </p>
+          <p>
+            {active.startOn} to {active.endOn} · signing bonus {formatMoney(active.signingBonusCents)} · transfer fee {formatMoney(active.transferFeeCents)}
+          </p>
+          <p className="money-note">
+            Performance bonus {formatMoney(active.performanceBonusCents)} and championship bonus {formatMoney(active.championshipBonusCents)} stay unpaid until they are earned.
+          </p>
+          {canOffer ? (
+            <div className="slot-row">
+              <button type="button" onClick={() => void run(() => api().releaseContract(career.id, active.id))}>
+                Release
+              </button>
+              <button type="button" onClick={() => void run(() => api().renewContract(career.id, active.id, terms()))}>
+                Renew with the form amounts
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {open ? (
+        <div>
+          <p>
+            {open.negotiationStatus} · monthly {formatMoney(open.monthlySalaryCents)}
+            {open.counterMonthlyCents ? ` · counter ${formatMoney(open.counterMonthlyCents)}` : ''}
+          </p>
+          <p className="money-note">Nothing is paid until the offer is accepted and the due date arrives.</p>
+          {ownOffer ? (
+            <div className="slot-row">
+              <button type="button" onClick={() => void run(() => api().respondToContract(career.id, open.id, 'accept'))}>
+                Accept
+              </button>
+              <button type="button" onClick={() => void run(() => api().respondToContract(career.id, open.id, 'reject'))}>
+                Reject
+              </button>
+              <button type="button" onClick={() => void run(() => api().respondToContract(career.id, open.id, 'counter', dollarsToCents(salary)))}>
+                Counter at the form salary
+              </button>
+            </div>
+          ) : null}
+          {canOffer && open.negotiationStatus === 'countered' ? (
+            <button type="button" onClick={() => void run(() => api().respondToContract(career.id, open.id, 'accept'))}>
+              Accept counter
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {!active && !open && canOffer ? (
+        <div className="filter-row">
+          <label>
+            Months
+            <input aria-label="Contract months" value={months} onChange={(event) => onMonths(event.target.value)} />
+          </label>
+          <label>
+            Monthly salary USD
+            <input aria-label="Monthly salary" value={salary} onChange={(event) => onSalary(event.target.value)} />
+          </label>
+          <label>
+            Signing bonus USD
+            <input aria-label="Signing bonus" value={bonus} onChange={(event) => onBonus(event.target.value)} />
+          </label>
+          <label>
+            Transfer fee USD
+            <input aria-label="Transfer fee" value={fee} onChange={(event) => onFee(event.target.value)} />
+          </label>
+          <button type="button" data-testid="offer-contract" onClick={() => void run(() => api().offerContract(career.id, person.id, terms()))}>
+            Offer contract
+          </button>
+        </div>
+      ) : null}
+      {!active && !open && person.kind === 'created' && isPlayerRole(career.role) ? (
+        <button type="button" onClick={() => void run(() => api().requestOwnContract(career.id))}>
+          Request a personal contract
+        </button>
+      ) : null}
+      {!active && !open && !canOffer && person.kind !== 'created' ? (
+        <p className="money-note">This role can review a personal offer and cannot sign club contracts.</p>
+      ) : null}
+      {history.length > 0 ? <h3>History</h3> : null}
+      {history.map((item) => (
+        <div className="roster-person" key={item.id}>
+          <span>
+            {item.createdOn} · {item.status}
+          </span>
+          <span>{formatMoney(item.monthlySalaryCents)} / month</span>
+        </div>
+      ))}
+      <h3>Car preset</h3>
+      <p>No car preset is saved. Team decals are not forced.</p>
+      <button type="button" disabled title="No Rocket League replay is linked.">
+        View replay
+      </button>
+    </div>
   )
 }

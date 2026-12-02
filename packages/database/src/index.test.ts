@@ -3,23 +3,31 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { STARTING_TEAM_CASH_CENTS, STARTING_TRANSFER_BUDGET_CENTS } from '@rl-center/domain'
+import { addDays, expectedMonthlyCents } from '@rl-center/domain'
 import {
   accountBalances,
   advanceCareerDay,
+  askCeo,
   createCareer,
   deleteCareer,
+  ensureSquad,
   getCareer,
+  getSetting,
   journalLines,
   ledgerBalances,
   listCareers,
-  ensureSquad,
+  listPayments,
   listPeople,
+  listStandings,
+  offerContract,
   openDatabase,
+  requestOwnContract,
+  respondToContract,
   setPortraitPath,
-  setStarter,
-  simulateNextFixture,
   setSetting,
-  getSetting,
+  setStarter,
+  settleDue,
+  simulateNextFixture,
   type RosterTeam,
 } from './index'
 
@@ -141,6 +149,117 @@ describe('careers and ledger', () => {
     expect(portrait.portraitPath).toBe('portraits/test.png')
     const again = openDatabase(file)
     expect(listPeople(again, career.id).find((person) => person.id === people[0].id)?.portraitPath).toBe('portraits/test.png')
+  })
+
+  it('pays a contract from day 1 through day 36 once, and keeps a budget increase off the cash account', () => {
+    const file = tempFile()
+    const db = openDatabase(file)
+    const career = createCareer(db, { ...input, role: 'general_manager', startingRating: null }, team, '2026-12-01T00:00:00.000Z', [
+      { team: 'Team Vitality', teamId: 'rlcs:team-vitality' },
+    ])
+    const person = listPeople(db, career.id).find((item) => item.kind === 'imported')
+    if (!person) throw new Error('missing player')
+    const ask = expectedMonthlyCents(person.ovr, person.potential)
+    expect(() =>
+      offerContract(db, career.id, person.id, {
+        months: 2,
+        monthlySalaryCents: Math.round(ask * 0.5),
+        signingBonusCents: 0,
+        transferFeeCents: 0,
+        performanceBonusCents: 0,
+        championshipBonusCents: 0,
+      }),
+    ).not.toThrow()
+    const rejected = listPayments(db, career.id)
+    expect(rejected).toHaveLength(0)
+    const other = listPeople(db, career.id).find((item) => item.id !== person.id && item.kind === 'imported')
+    if (!other) throw new Error('missing teammate')
+    const otherAsk = expectedMonthlyCents(other.ovr, other.potential)
+    const countered = offerContract(db, career.id, other.id, {
+      months: 2,
+      monthlySalaryCents: Math.round(otherAsk * 0.8),
+      signingBonusCents: 0,
+      transferFeeCents: 0,
+      performanceBonusCents: 0,
+      championshipBonusCents: 0,
+    })
+    expect(countered.negotiationStatus).toBe('countered')
+    const signed = offerContract(db, career.id, person.id, {
+      months: 2,
+      monthlySalaryCents: ask,
+      signingBonusCents: 500_000,
+      transferFeeCents: 400_000,
+      performanceBonusCents: 100_000,
+      championshipBonusCents: 250_000,
+    })
+    expect(signed.status).toBe('active')
+    settleDue(db, career.id)
+    for (let step = 0; step < 35; step += 1) advanceCareerDay(db, career.id)
+    expect(getCareer(db, career.id)?.currentDay).toBe(addDays('2026-12-01', 35))
+    const payments = listPayments(db, career.id)
+    expect(payments.filter((item) => item.status === 'completed')).toHaveLength(5)
+    expect(payments.filter((item) => item.status === 'contingent')).toHaveLength(2)
+    const paid = 500_000 + ask * 2 + 400_000
+    const teamCash = () => accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents
+    const playerCash = () => accountBalances(db, career.id).find((row) => row.kind === 'player_cash')?.balanceCents
+    expect(teamCash()).toBe(STARTING_TEAM_CASH_CENTS - paid)
+    expect(playerCash()).toBe(500_000 + ask * 2)
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'transfer_expense')?.balanceCents).toBe(400_000)
+    expect(ledgerBalances(db).debitCents).toBe(ledgerBalances(db).creditCents)
+    settleDue(db, career.id)
+    expect(teamCash()).toBe(STARTING_TEAM_CASH_CENTS - paid)
+    const again = openDatabase(file)
+    expect(accountBalances(again, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe(STARTING_TEAM_CASH_CENTS - paid)
+    const beforeBudget = accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents
+    const budget = askCeo(db, career.id, 'budget', 100_000)
+    expect(budget.status).toBe('approved')
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe(beforeBudget)
+    expect(getCareer(db, career.id)?.wageBudgetWeeklyCents).toBe(career.wageBudgetWeeklyCents + 100_000)
+    const injection = askCeo(db, career.id, 'cash_injection', 50_000_000)
+    expect(injection.status).toBe('approved')
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe((beforeBudget ?? 0) + 50_000_000)
+    expect(ledgerBalances(db).debitCents).toBe(ledgerBalances(db).creditCents)
+    const table = listStandings(db, career.id)
+    simulateNextFixture(db, career.id)
+    const after = listStandings(db, career.id)
+    expect(after.find((row) => row.teamId === career.teamId)?.played).toBe(1)
+    expect((after.find((row) => row.teamId === career.teamId)?.points ?? 0) + (after.find((row) => row.teamId === 'rlcs:team-vitality')?.points ?? 0)).toBeGreaterThan(0)
+    expect(table.find((row) => row.teamId === career.teamId)?.played).toBe(0)
+    expect(() => offerContract(openDatabase(file), career.id, person.id, {
+      months: 1,
+      monthlySalaryCents: ask,
+      signingBonusCents: 0,
+      transferFeeCents: 0,
+      performanceBonusCents: 0,
+      championshipBonusCents: 0,
+    })).toThrow()
+  })
+
+  it('lets a Road to Champion player accept a personal offer and blocks a club offer', () => {
+    const db = tempDb()
+    const career = createCareer(db, input, team)
+    const imported = listPeople(db, career.id).find((person) => person.kind === 'imported')
+    const created = listPeople(db, career.id).find((person) => person.kind === 'created')
+    if (!imported || !created) throw new Error('missing people')
+    expect(() =>
+      offerContract(db, career.id, imported.id, {
+        months: 3,
+        monthlySalaryCents: 1_000_000,
+        signingBonusCents: 0,
+        transferFeeCents: 0,
+        performanceBonusCents: 0,
+        championshipBonusCents: 0,
+      }),
+    ).toThrow(/club contracts/)
+    const offer = requestOwnContract(db, career.id)
+    expect(offer.personId).toBe(created.id)
+    expect(offer.status).toBe('offered')
+    const accepted = respondToContract(db, career.id, offer.id, 'accept')
+    expect(accepted.status).toBe('active')
+    expect(listPayments(db, career.id).every((payment) => payment.status !== 'completed')).toBe(true)
+    settleDue(db, career.id)
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'player_cash')?.balanceCents).toBeGreaterThan(0)
+    expect(ledgerBalances(db).debitCents).toBe(ledgerBalances(db).creditCents)
   })
 
   it('stores the launcher setting', () => {

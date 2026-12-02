@@ -7,8 +7,20 @@ import {
   advanceCareerDay,
   createCareer,
   deleteCareer,
+  askCeo,
+  ensureCompetition,
   ensureSquad,
   getCareer,
+  hireStaff,
+  listBoardDecisions,
+  listContracts,
+  listPayments,
+  listStandings,
+  offerContract,
+  releaseContract,
+  renewContract,
+  requestOwnContract,
+  respondToContract,
   getSetting,
   journalLines,
   listCareers,
@@ -24,6 +36,7 @@ import {
   simulateNextFixture,
   touchCareer,
   type CareerRecord,
+  type ContractTerms,
   type PersonRecord,
   type RosterTeam,
 } from '@rl-center/database'
@@ -172,6 +185,23 @@ async function captureScreens(win: BrowserWindow, directory: string): Promise<vo
     await waitForText('Simulate this match')
     await settle()
     await shot('07-home.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openBankDemo()`)
+    await waitForText('Signing bonus')
+    await waitForText('Completed')
+    await settle()
+    await shot('08-bank.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openApp('home')`)
+    await waitForText('Standings')
+    await settle()
+    await shot('09-standings.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openApp('squad')`)
+    await waitForText('Squad list')
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="player-zen"]')?.click()`)
+    await waitForText('Shooting accuracy')
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="contract-tab"]')?.click()`)
+    await waitForText('Monthly salary')
+    await settle()
+    await shot('10-contract.png')
     app.exit(0)
   } catch (error) {
     console.error(error)
@@ -191,10 +221,13 @@ app.whenReady().then(() => {
     return team
   }
 
-  const opponentsFor = (sheet: string, teamId: string) =>
-    seed.entries
-      .filter((entry) => entry.sheet === sheet && entry.teamId !== teamId && entry.players.length > 0)
-      .map((entry) => ({ team: entry.team, teamId: entry.teamId }))
+  const peersFor = (sheet: string, region: string, teamId: string) => {
+    const peers = seed.entries.filter((entry) => entry.sheet === sheet && entry.region === region && entry.teamId !== teamId)
+    return [
+      ...peers.filter((entry) => entry.players.length > 0),
+      ...peers.filter((entry) => entry.players.length === 0),
+    ].map((entry) => ({ team: entry.team, teamId: entry.teamId, hasPlayers: entry.players.length > 0 }))
+  }
 
   const portraitUrl = (person: PersonRecord): string | null => {
     if (!person.portraitPath || person.portraitPath.includes('..') || path.isAbsolute(person.portraitPath)) return null
@@ -215,7 +248,9 @@ app.whenReady().then(() => {
   const peopleFor = (careerId: string) => {
     const career = getCareer(db, careerId)
     if (!career) throw new Error('Career was not found.')
-    ensureSquad(db, careerId, opponentsFor(career.sheet, career.teamId))
+    const peers = peersFor(career.sheet, career.region, career.teamId)
+    ensureSquad(db, careerId, peers)
+    ensureCompetition(db, careerId, peers)
     return listPeople(db, careerId).map((person) => ({ ...person, portraitDataUrl: portraitUrl(person) }))
   }
 
@@ -236,7 +271,7 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('careers:create', (_event, input: CreateCareerInput) => {
     const team = findTeam(String(input?.sheet ?? ''), String(input?.teamId ?? ''))
-    const career = createCareer(db, input, team, new Date().toISOString(), opponentsFor(team.sheet, team.teamId))
+    const career = createCareer(db, input, team, new Date().toISOString(), peersFor(team.sheet, team.region, team.teamId))
     careerFile(career)
     return career
   })
@@ -268,9 +303,49 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('fixtures:list', (_event, id: string) => {
     if (typeof id !== 'string') throw new Error('Career was not found.')
+    const career = getCareer(db, id)
+    if (!career) throw new Error('Career was not found.')
     peopleFor(id)
-    return listFixtures(db, id)
+    return listFixtures(db, id).map((fixture) => ({
+      ...fixture,
+      opponentPlayers: seed.entries.find((entry) => entry.sheet === career.sheet && entry.teamId === fixture.opponentTeamId)?.players ?? [],
+    }))
   })
+  ipcMain.handle('contracts:list', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    return listContracts(db, id)
+  })
+  ipcMain.handle('contracts:offer', (_event, careerId: string, personId: string, terms: unknown) => {
+    if (!terms || typeof terms !== 'object') throw new Error('Contract terms are missing.')
+    return offerContract(db, String(careerId), String(personId), terms as ContractTerms)
+  })
+  ipcMain.handle('contracts:request', (_event, id: string) => requestOwnContract(db, String(id)))
+  ipcMain.handle('contracts:respond', (_event, careerId: string, contractId: string, action: 'accept' | 'reject' | 'counter', monthlyCents?: number) =>
+    respondToContract(db, String(careerId), String(contractId), action, monthlyCents),
+  )
+  ipcMain.handle('contracts:release', (_event, careerId: string, contractId: string) => releaseContract(db, String(careerId), String(contractId)))
+  ipcMain.handle('contracts:renew', (_event, careerId: string, contractId: string, terms: unknown) => {
+    if (!terms || typeof terms !== 'object') throw new Error('Contract terms are missing.')
+    return renewContract(db, String(careerId), String(contractId), terms as ContractTerms)
+  })
+  ipcMain.handle('staff:hire', (_event, careerId: string, name: string) => {
+    const person = hireStaff(db, String(careerId), String(name))
+    return { ...person, portraitDataUrl: portraitUrl(person) }
+  })
+  ipcMain.handle('payments:list', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    return listPayments(db, id)
+  })
+  ipcMain.handle('standings:list', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    peopleFor(id)
+    return listStandings(db, id)
+  })
+  ipcMain.handle('board:list', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    return listBoardDecisions(db, id)
+  })
+  ipcMain.handle('board:ask', (_event, id: string, kind: 'budget' | 'cash_injection', amountCents: number) => askCeo(db, String(id), kind, Number(amountCents)))
   ipcMain.handle('fixtures:simulate', (_event, id: string) => {
     if (typeof id !== 'string') throw new Error('Career was not found.')
     return simulateNextFixture(db, id)

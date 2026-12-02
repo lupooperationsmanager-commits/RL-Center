@@ -7,10 +7,16 @@ import {
   STARTING_TRANSFER_BUDGET_CENTS,
   STARTING_WAGE_BUDGET_WEEKLY_CENTS,
   addDays,
+  addMonths,
   attributesAround,
   canEditLineup,
   canEditPersonRating,
+  canOfferContract,
+  canSpendClubMoney,
   estimateOvr,
+  expectedMonthlyCents,
+  isPlayerRole,
+  judgeOffer,
   estimatePlaystyle,
   estimatePotential,
   parseCreateCareer,
@@ -65,7 +71,7 @@ export type CareerRecord = {
 
 export type AccountBalance = {
   id: string
-  kind: 'team_cash' | 'player_cash' | 'owner_equity'
+  kind: 'team_cash' | 'player_cash' | 'staff_cash' | 'owner_equity' | 'transfer_expense'
   name: string
   balanceCents: number
 }
@@ -209,6 +215,58 @@ function migrate(db: DatabaseSync): void {
       created_on TEXT NOT NULL,
       kind TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS contracts (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+      status TEXT NOT NULL,
+      negotiation_status TEXT NOT NULL,
+      start_on TEXT NOT NULL,
+      end_on TEXT NOT NULL,
+      months INTEGER NOT NULL,
+      monthly_salary_cents INTEGER NOT NULL,
+      signing_bonus_cents INTEGER NOT NULL,
+      transfer_fee_cents INTEGER NOT NULL,
+      performance_bonus_cents INTEGER NOT NULL,
+      championship_bonus_cents INTEGER NOT NULL,
+      counter_monthly_cents INTEGER,
+      created_on TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS scheduled_payments (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      contract_id TEXT NOT NULL REFERENCES contracts(id) ON DELETE CASCADE,
+      person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      due_on TEXT,
+      amount_cents INTEGER NOT NULL,
+      status TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS standings (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      team_id TEXT NOT NULL,
+      team_name TEXT NOT NULL,
+      played INTEGER NOT NULL,
+      wins INTEGER NOT NULL,
+      draws INTEGER NOT NULL,
+      losses INTEGER NOT NULL,
+      goals_for INTEGER NOT NULL,
+      goals_against INTEGER NOT NULL,
+      points INTEGER NOT NULL,
+      provenance TEXT NOT NULL,
+      UNIQUE (career_id, team_id)
+    );
+    CREATE TABLE IF NOT EXISTS board_decisions (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      status TEXT NOT NULL,
+      amount_cents INTEGER NOT NULL,
+      note TEXT NOT NULL,
+      created_on TEXT NOT NULL,
+      decided_on TEXT
+    );
   `)
   const existing = db.prepare('SELECT version FROM schema_migrations WHERE version = 1').get()
   if (!existing) {
@@ -218,6 +276,11 @@ function migrate(db: DatabaseSync): void {
   if (!version2) {
     db.prepare('INSERT INTO schema_migrations (version) VALUES (2)').run()
   }
+  const version3 = db.prepare('SELECT version FROM schema_migrations WHERE version = 3').get()
+  if (!version3) {
+    db.prepare('INSERT INTO schema_migrations (version) VALUES (3)').run()
+  }
+  repairFinanceAccounts(db)
 }
 
 function mapCareer(row: CareerRow): CareerRecord {
@@ -263,7 +326,7 @@ export function createCareer(
   input: CreateCareerInput,
   team: RosterTeam,
   nowIso = new Date().toISOString(),
-  otherTeams: Array<{ team: string; teamId: string }> = [],
+  otherTeams: Array<{ team: string; teamId: string; hasPlayers?: boolean }> = [],
 ): CareerRecord {
   const parsed = parseCreateCareer(input)
   if (parsed.teamId !== team.teamId || parsed.sheet !== team.sheet) {
@@ -312,7 +375,9 @@ export function createCareer(
     )
     insertAccount.run(teamCash, id, 'team_cash', `${team.team} team bank`)
     insertAccount.run(playerCash, id, 'player_cash', `${parsed.characterName} personal bank`)
+    insertAccount.run(randomUUID(), id, 'staff_cash', 'Staff bank')
     insertAccount.run(equity, id, 'owner_equity', 'Career-start equity')
+    insertAccount.run(randomUUID(), id, 'transfer_expense', 'Transfer and fee expense')
     const entryId = randomUUID()
     db.prepare(
       `INSERT INTO journal_entries (id, career_id, posted_on, memo, idempotency_key)
@@ -331,8 +396,9 @@ export function createCareer(
       startingRating: parsed.startingRating,
       players: team.players,
       currentDay: day,
-      opponent: otherTeams[0] ?? null,
+      opponent: otherTeams.find((item) => item.hasPlayers !== false) ?? null,
     })
+    ensureCompetition(db, id, otherTeams)
     db.exec('COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
@@ -371,7 +437,15 @@ export function advanceCareerDay(db: DatabaseSync, id: string, nowIso = new Date
   const current = getCareer(db, id)
   if (!current) throw new Error('Career was not found.')
   const next = addDays(current.currentDay, 1)
-  db.prepare('UPDATE careers SET current_day = ?, updated_at = ? WHERE id = ?').run(next, nowIso, id)
+  db.exec('BEGIN')
+  try {
+    db.prepare('UPDATE careers SET current_day = ?, updated_at = ? WHERE id = ?').run(next, nowIso, id)
+    settleDueUnlocked(db, id)
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
   const career = getCareer(db, id)
   if (!career) throw new Error('Career was not found.')
   return career
@@ -443,7 +517,7 @@ export function ledgerBalances(db: DatabaseSync): { debitCents: number; creditCe
 export type PersonRecord = {
   id: string
   careerId: string
-  kind: 'imported' | 'created'
+  kind: 'imported' | 'created' | 'staff'
   displayName: string
   country: string | null
   starterSlot: number | null
@@ -483,7 +557,7 @@ export type NotificationRecord = {
 type PersonRow = {
   id: string
   career_id: string
-  kind: 'imported' | 'created'
+  kind: 'imported' | 'created' | 'staff'
   display_name: string
   country: string | null
   starter_slot: number | null
@@ -546,7 +620,7 @@ function insertPerson(
   db: DatabaseSync,
   careerId: string,
   person: {
-    kind: 'imported' | 'created'
+    kind: 'imported' | 'created' | 'staff'
     displayName: string
     country: string | null
     starterSlot: number | null
@@ -555,7 +629,7 @@ function insertPerson(
     playstyle: PlayStyle
     ratingProvenance: PersonRecord['ratingProvenance']
   },
-): void {
+): string {
   const id = randomUUID()
   db.prepare(
     `INSERT INTO people (
@@ -575,6 +649,7 @@ function insertPerson(
     person.ratingProvenance,
   )
   writeAttributes(db, id, attributesAround(person.displayName, person.ovr))
+  return id
 }
 
 function seedSquad(
@@ -778,16 +853,804 @@ export function simulateNextFixture(db: DatabaseSync, careerId: string): Fixture
       'UPDATE people SET games = games + 1, wins = wins + ?, goals = goals + ?, assists = assists + ?, saves = saves + 1 WHERE id = ?',
     ).run(won ? 1 : 0, goals, index === 1 ? Math.min(score.yours, 1) : 0, person.id)
   })
+  applyResult(db, career, fixture.opponentTeamId, fixture.opponentName, score.yours, score.opponent)
   db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
     randomUUID(),
     careerId,
-    `Simulated ${score.yours}-${score.opponent} against ${fixture.opponentName}. This was not a live Rocket League match.`,
+    `Simulated ${score.yours}-${score.opponent} against ${fixture.opponentName}. Career standings were updated. This was not a live Rocket League match.`,
     career.currentDay,
-    'simulated_match',
+    'in_universe_generated',
   )
   const updated = listFixtures(db, careerId).find((item) => item.id === fixture.id)
   if (!updated) throw new Error('Match result was not saved.')
   return updated
+}
+
+export type ContractTerms = {
+  months: number
+  monthlySalaryCents: number
+  signingBonusCents: number
+  transferFeeCents: number
+  performanceBonusCents: number
+  championshipBonusCents: number
+}
+
+export type ContractRecord = {
+  id: string
+  careerId: string
+  personId: string
+  personName: string
+  status: string
+  negotiationStatus: string
+  startOn: string
+  endOn: string
+  months: number
+  monthlySalaryCents: number
+  signingBonusCents: number
+  transferFeeCents: number
+  performanceBonusCents: number
+  championshipBonusCents: number
+  counterMonthlyCents: number | null
+  createdOn: string
+}
+
+export type PaymentRecord = {
+  id: string
+  careerId: string
+  contractId: string
+  personId: string
+  personName: string
+  kind: string
+  dueOn: string | null
+  amountCents: number
+  status: string
+}
+
+export type StandingRecord = {
+  id: string
+  careerId: string
+  teamId: string
+  teamName: string
+  played: number
+  wins: number
+  draws: number
+  losses: number
+  goalsFor: number
+  goalsAgainst: number
+  points: number
+  provenance: string
+}
+
+export type BoardDecision = {
+  id: string
+  careerId: string
+  kind: string
+  status: string
+  amountCents: number
+  note: string
+  createdOn: string
+  decidedOn: string | null
+}
+
+function repairFinanceAccounts(db: DatabaseSync): void {
+  const careers = db.prepare('SELECT id FROM careers').all() as Array<{ id: string }>
+  const insert = db.prepare('INSERT INTO accounts (id, career_id, kind, name) VALUES (?, ?, ?, ?)')
+  for (const career of careers) {
+    const kinds = new Set(
+      (db.prepare('SELECT kind FROM accounts WHERE career_id = ?').all(career.id) as Array<{ kind: string }>).map(
+        (row) => row.kind,
+      ),
+    )
+    if (!kinds.has('staff_cash')) insert.run(randomUUID(), career.id, 'staff_cash', 'Staff bank')
+    if (!kinds.has('transfer_expense')) insert.run(randomUUID(), career.id, 'transfer_expense', 'Transfer and fee expense')
+  }
+}
+
+export function ensureCompetition(
+  db: DatabaseSync,
+  careerId: string,
+  teams: Array<{ team: string; teamId: string; hasPlayers?: boolean }>,
+): void {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  const exists = db.prepare('SELECT 1 AS ok FROM standings WHERE career_id = ? AND team_id = ?')
+  const insertStanding = db.prepare(
+    `INSERT INTO standings (
+      id, career_id, team_id, team_name, played, wins, draws, losses, goals_for, goals_against, points, provenance
+    ) VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 'career_simulated')`,
+  )
+  for (const team of [{ team: career.teamName, teamId: career.teamId }, ...teams]) {
+    if (!exists.get(careerId, team.teamId)) insertStanding.run(randomUUID(), careerId, team.teamId, team.team)
+  }
+  const fixtures = listFixtures(db, careerId)
+  const seen = new Set(fixtures.map((fixture) => fixture.opponentTeamId))
+  let day = addDays(fixtures.length ? fixtures[fixtures.length - 1].matchDay : career.currentDay, 3)
+  let added = 0
+  const insertFixture = db.prepare(
+    `INSERT INTO fixtures (id, career_id, match_day, opponent_name, opponent_team_id, status, your_score, opponent_score)
+     VALUES (?, ?, ?, ?, ?, 'scheduled', NULL, NULL)`,
+  )
+  for (const team of teams) {
+    if (team.hasPlayers === false || seen.has(team.teamId)) continue
+    if (fixtures.length + added >= 8) break
+    insertFixture.run(randomUUID(), careerId, day, team.team, team.teamId)
+    day = addDays(day, 3)
+    added += 1
+  }
+}
+
+function applyResult(
+  db: DatabaseSync,
+  career: CareerRecord,
+  opponentId: string,
+  opponentName: string,
+  yourScore: number,
+  opponentScore: number,
+): void {
+  const bump = (teamId: string, teamName: string, goalsFor: number, goalsAgainst: number) => {
+    const existing = db.prepare('SELECT id FROM standings WHERE career_id = ? AND team_id = ?').get(career.id, teamId)
+    if (!existing) {
+      db.prepare(
+        `INSERT INTO standings (
+          id, career_id, team_id, team_name, played, wins, draws, losses, goals_for, goals_against, points, provenance
+        ) VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 'career_simulated')`,
+      ).run(randomUUID(), career.id, teamId, teamName)
+    }
+    const win = goalsFor > goalsAgainst ? 1 : 0
+    const draw = goalsFor === goalsAgainst ? 1 : 0
+    const loss = win || draw ? 0 : 1
+    const points = win ? 3 : draw ? 1 : 0
+    db.prepare(
+      `UPDATE standings
+       SET played = played + 1, wins = wins + ?, draws = draws + ?, losses = losses + ?,
+           goals_for = goals_for + ?, goals_against = goals_against + ?, points = points + ?
+       WHERE career_id = ? AND team_id = ?`,
+    ).run(win, draw, loss, goalsFor, goalsAgainst, points, career.id, teamId)
+  }
+  bump(career.teamId, career.teamName, yourScore, opponentScore)
+  bump(opponentId, opponentName, opponentScore, yourScore)
+}
+
+function wholeCents(value: number, label: string): void {
+  if (!Number.isInteger(value) || value < 0 || value > 5_000_000_000) {
+    throw new Error(`${label} must be a non-negative integer number of cents.`)
+  }
+}
+
+function accountId(db: DatabaseSync, careerId: string, kind: string): string {
+  const row = db.prepare('SELECT id FROM accounts WHERE career_id = ? AND kind = ?').get(careerId, kind) as
+    | { id: string }
+    | undefined
+  if (!row) throw new Error('A required bank account is missing.')
+  return row.id
+}
+
+function committedMonthly(db: DatabaseSync, careerId: string): number {
+  const row = db
+    .prepare(`SELECT COALESCE(SUM(monthly_salary_cents), 0) AS total FROM contracts WHERE career_id = ? AND status = 'active'`)
+    .get(careerId) as { total: number | bigint }
+  return Number(row.total)
+}
+
+function assertWageRoom(db: DatabaseSync, career: CareerRecord, monthlyCents: number): void {
+  const cap = career.wageBudgetWeeklyCents * 4
+  if (committedMonthly(db, career.id) + monthlyCents > cap) {
+    throw new Error('The wage budget does not cover this salary. Ask the CEO for a budget increase. Club cash was not changed.')
+  }
+}
+
+function assertStartCash(db: DatabaseSync, careerId: string, amountCents: number): void {
+  const cash = accountBalances(db, careerId).find((account) => account.kind === 'team_cash')?.balanceCents ?? 0
+  if (amountCents > cash) {
+    throw new Error('Club cash does not cover the payments due on the start date. Ask the CEO for a cash injection. A budget increase does not create cash.')
+  }
+}
+
+function immediateDue(terms: ContractTerms): number {
+  return terms.signingBonusCents + terms.monthlySalaryCents + (terms.transferFeeCents > 0 ? Math.ceil(terms.transferFeeCents / 2) : 0)
+}
+
+function writeSchedule(db: DatabaseSync, careerId: string, contractId: string, personId: string, terms: ContractTerms, start: string): void {
+  const insert = db.prepare(
+    `INSERT INTO scheduled_payments (id, career_id, contract_id, person_id, kind, due_on, amount_cents, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  if (terms.signingBonusCents > 0) {
+    insert.run(randomUUID(), careerId, contractId, personId, 'signing_bonus', start, terms.signingBonusCents, 'scheduled')
+  }
+  for (let month = 0; month < terms.months; month += 1) {
+    insert.run(randomUUID(), careerId, contractId, personId, 'salary', addMonths(start, month), terms.monthlySalaryCents, 'scheduled')
+  }
+  if (terms.transferFeeCents > 0) {
+    const first = Math.ceil(terms.transferFeeCents / 2)
+    const second = terms.transferFeeCents - first
+    insert.run(randomUUID(), careerId, contractId, personId, 'transfer_installment', start, first, 'scheduled')
+    if (second > 0) insert.run(randomUUID(), careerId, contractId, personId, 'transfer_installment', addDays(start, 35), second, 'scheduled')
+  }
+  if (terms.performanceBonusCents > 0) {
+    insert.run(randomUUID(), careerId, contractId, personId, 'performance_bonus', null, terms.performanceBonusCents, 'contingent')
+  }
+  if (terms.championshipBonusCents > 0) {
+    insert.run(randomUUID(), careerId, contractId, personId, 'championship_bonus', null, terms.championshipBonusCents, 'contingent')
+  }
+}
+
+function mapContract(row: {
+  id: string
+  career_id: string
+  person_id: string
+  person_name: string
+  status: string
+  negotiation_status: string
+  start_on: string
+  end_on: string
+  months: number
+  monthly_salary_cents: number
+  signing_bonus_cents: number
+  transfer_fee_cents: number
+  performance_bonus_cents: number
+  championship_bonus_cents: number
+  counter_monthly_cents: number | null
+  created_on: string
+}): ContractRecord {
+  return {
+    id: row.id,
+    careerId: row.career_id,
+    personId: row.person_id,
+    personName: row.person_name,
+    status: row.status,
+    negotiationStatus: row.negotiation_status,
+    startOn: row.start_on,
+    endOn: row.end_on,
+    months: row.months,
+    monthlySalaryCents: row.monthly_salary_cents,
+    signingBonusCents: row.signing_bonus_cents,
+    transferFeeCents: row.transfer_fee_cents,
+    performanceBonusCents: row.performance_bonus_cents,
+    championshipBonusCents: row.championship_bonus_cents,
+    counterMonthlyCents: row.counter_monthly_cents,
+    createdOn: row.created_on,
+  }
+}
+
+const CONTRACT_SQL = `SELECT c.*, p.display_name AS person_name FROM contracts c JOIN people p ON p.id = c.person_id`
+
+function readContract(db: DatabaseSync, careerId: string, contractId: string): ContractRecord {
+  const row = db.prepare(`${CONTRACT_SQL} WHERE c.career_id = ? AND c.id = ?`).get(careerId, contractId) as
+    | Parameters<typeof mapContract>[0]
+    | undefined
+  if (!row) throw new Error('Contract was not found.')
+  return mapContract(row)
+}
+
+function validateTerms(terms: ContractTerms): void {
+  if (!Number.isInteger(terms.months) || terms.months < 1 || terms.months > 36) {
+    throw new Error('Contract length must be 1 to 36 months.')
+  }
+  wholeCents(terms.monthlySalaryCents, 'Monthly salary')
+  if (terms.monthlySalaryCents < 1) throw new Error('Monthly salary must be at least one cent.')
+  wholeCents(terms.signingBonusCents, 'Signing bonus')
+  wholeCents(terms.transferFeeCents, 'Transfer fee')
+  wholeCents(terms.performanceBonusCents, 'Performance bonus')
+  wholeCents(terms.championshipBonusCents, 'Championship bonus')
+}
+
+function insertContractRow(
+  db: DatabaseSync,
+  career: CareerRecord,
+  personId: string,
+  terms: ContractTerms,
+  status: string,
+  negotiation: string,
+  counter: number | null,
+): string {
+  const id = randomUUID()
+  db.prepare(
+    `INSERT INTO contracts (
+      id, career_id, person_id, status, negotiation_status, start_on, end_on, months,
+      monthly_salary_cents, signing_bonus_cents, transfer_fee_cents, performance_bonus_cents,
+      championship_bonus_cents, counter_monthly_cents, created_on
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    career.id,
+    personId,
+    status,
+    negotiation,
+    career.currentDay,
+    addMonths(career.currentDay, terms.months),
+    terms.months,
+    terms.monthlySalaryCents,
+    terms.signingBonusCents,
+    terms.transferFeeCents,
+    terms.performanceBonusCents,
+    terms.championshipBonusCents,
+    counter,
+    career.currentDay,
+  )
+  return id
+}
+
+function activateContract(db: DatabaseSync, career: CareerRecord, contractId: string, monthlyCents: number, terms: ContractTerms): void {
+  assertWageRoom(db, career, monthlyCents)
+  assertStartCash(db, career.id, immediateDue({ ...terms, monthlySalaryCents: monthlyCents }))
+  db.prepare(
+    `UPDATE contracts SET status = 'active', negotiation_status = 'accepted', monthly_salary_cents = ?, counter_monthly_cents = NULL WHERE id = ?`,
+  ).run(monthlyCents, contractId)
+  const contract = readContract(db, career.id, contractId)
+  writeSchedule(db, career.id, contractId, contract.personId, { ...terms, monthlySalaryCents: monthlyCents }, career.currentDay)
+  db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+    randomUUID(),
+    career.id,
+    `In-career contract: ${contract.personName} signed for ${career.teamName}. This is a simulated contract, not a real transfer announcement.`,
+    career.currentDay,
+    'in_universe_generated',
+  )
+}
+
+export function listContracts(db: DatabaseSync, careerId: string): ContractRecord[] {
+  const rows = db.prepare(`${CONTRACT_SQL} WHERE c.career_id = ? ORDER BY c.created_on, p.display_name`).all(careerId) as Array<
+    Parameters<typeof mapContract>[0]
+  >
+  return rows.map(mapContract)
+}
+
+export function listPayments(db: DatabaseSync, careerId: string): PaymentRecord[] {
+  const rows = db
+    .prepare(
+      `SELECT s.*, p.display_name AS person_name
+       FROM scheduled_payments s JOIN people p ON p.id = s.person_id
+       WHERE s.career_id = ?
+       ORDER BY s.due_on IS NULL, s.due_on, s.kind`,
+    )
+    .all(careerId) as Array<{
+    id: string
+    career_id: string
+    contract_id: string
+    person_id: string
+    person_name: string
+    kind: string
+    due_on: string | null
+    amount_cents: number
+    status: string
+  }>
+  return rows.map((row) => ({
+    id: row.id,
+    careerId: row.career_id,
+    contractId: row.contract_id,
+    personId: row.person_id,
+    personName: row.person_name,
+    kind: row.kind,
+    dueOn: row.due_on,
+    amountCents: row.amount_cents,
+    status: row.status,
+  }))
+}
+
+export function listStandings(db: DatabaseSync, careerId: string): StandingRecord[] {
+  const rows = db
+    .prepare(
+      `SELECT * FROM standings WHERE career_id = ?
+       ORDER BY points DESC, (goals_for - goals_against) DESC, team_name`,
+    )
+    .all(careerId) as Array<{
+    id: string
+    career_id: string
+    team_id: string
+    team_name: string
+    played: number
+    wins: number
+    draws: number
+    losses: number
+    goals_for: number
+    goals_against: number
+    points: number
+    provenance: string
+  }>
+  return rows.map((row) => ({
+    id: row.id,
+    careerId: row.career_id,
+    teamId: row.team_id,
+    teamName: row.team_name,
+    played: row.played,
+    wins: row.wins,
+    draws: row.draws,
+    losses: row.losses,
+    goalsFor: row.goals_for,
+    goalsAgainst: row.goals_against,
+    points: row.points,
+    provenance: row.provenance,
+  }))
+}
+
+export function listBoardDecisions(db: DatabaseSync, careerId: string): BoardDecision[] {
+  const rows = db.prepare('SELECT * FROM board_decisions WHERE career_id = ? ORDER BY created_on, id').all(careerId) as Array<{
+    id: string
+    career_id: string
+    kind: string
+    status: string
+    amount_cents: number
+    note: string
+    created_on: string
+    decided_on: string | null
+  }>
+  return rows.map((row) => ({
+    id: row.id,
+    careerId: row.career_id,
+    kind: row.kind,
+    status: row.status,
+    amountCents: row.amount_cents,
+    note: row.note,
+    createdOn: row.created_on,
+    decidedOn: row.decided_on,
+  }))
+}
+
+export function offerContract(db: DatabaseSync, careerId: string, personId: string, terms: ContractTerms): ContractRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canOfferContract(career.role)) throw new Error('This role can review a personal offer and cannot sign club contracts.')
+  const person = getPerson(db, careerId, personId)
+  if (!person) throw new Error('Player was not found.')
+  validateTerms(terms)
+  const active = db.prepare(`SELECT id FROM contracts WHERE person_id = ? AND status IN ('active', 'offered')`).get(personId)
+  if (active) throw new Error('This person already has an open contract.')
+  const ask = person.kind === 'staff' ? 800_000 : expectedMonthlyCents(person.ovr, person.potential)
+  const personal = person.kind === 'created' && isPlayerRole(career.role)
+  const decision = personal ? 'hold' : judgeOffer(ask, terms.monthlySalaryCents)
+  db.exec('BEGIN')
+  try {
+    if (decision === 'reject') {
+      const id = insertContractRow(db, career, personId, terms, 'rejected', 'rejected', null)
+      db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+        randomUUID(),
+        careerId,
+        `${person.displayName} rejected the offer. No money moved.`,
+        career.currentDay,
+        'in_universe_generated',
+      )
+      db.exec('COMMIT')
+      return readContract(db, careerId, id)
+    }
+    if (decision === 'counter') {
+      const id = insertContractRow(db, career, personId, terms, 'offered', 'countered', ask)
+      db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+        randomUUID(),
+        careerId,
+        `${person.displayName} countered at a higher monthly salary. Nothing is paid until the counter is accepted.`,
+        career.currentDay,
+        'in_universe_generated',
+      )
+      db.exec('COMMIT')
+      return readContract(db, careerId, id)
+    }
+    if (decision === 'hold') {
+      const id = insertContractRow(db, career, personId, terms, 'offered', 'offered', null)
+      db.exec('COMMIT')
+      return readContract(db, careerId, id)
+    }
+    const id = insertContractRow(db, career, personId, terms, 'offered', 'offered', null)
+    activateContract(db, career, id, terms.monthlySalaryCents, terms)
+    db.exec('COMMIT')
+    return readContract(db, careerId, id)
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+export function requestOwnContract(db: DatabaseSync, careerId: string): ContractRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!isPlayerRole(career.role)) throw new Error('Only a playing career can request a personal contract.')
+  const person = listPeople(db, careerId).find((item) => item.kind === 'created')
+  if (!person) throw new Error('This career has no created player.')
+  const existing = db.prepare(`SELECT id FROM contracts WHERE person_id = ? AND status IN ('active', 'offered')`).get(person.id)
+  if (existing) throw new Error('A personal contract is already open.')
+  const ask = expectedMonthlyCents(person.ovr, person.potential)
+  const id = insertContractRow(
+    db,
+    career,
+    person.id,
+    { months: 6, monthlySalaryCents: ask, signingBonusCents: 0, transferFeeCents: 0, performanceBonusCents: 0, championshipBonusCents: 0 },
+    'offered',
+    'offered',
+    null,
+  )
+  return readContract(db, careerId, id)
+}
+
+export function respondToContract(
+  db: DatabaseSync,
+  careerId: string,
+  contractId: string,
+  action: 'accept' | 'reject' | 'counter',
+  monthlyCents?: number,
+): ContractRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  const contract = readContract(db, careerId, contractId)
+  const person = getPerson(db, careerId, contract.personId)
+  if (!person) throw new Error('Player was not found.')
+  if (contract.status === 'active' || contract.status === 'rejected' || contract.status === 'released' || contract.status === 'renewed') {
+    throw new Error('This offer is already decided.')
+  }
+  if (action === 'reject') {
+    db.prepare(`UPDATE contracts SET status = 'rejected', negotiation_status = 'rejected' WHERE id = ?`).run(contractId)
+    return readContract(db, careerId, contractId)
+  }
+  if (action === 'counter') {
+    if (!(isPlayerRole(career.role) && person.kind === 'created')) {
+      throw new Error('Only the created player can counter a personal offer.')
+    }
+    if (monthlyCents === undefined || !Number.isInteger(monthlyCents) || monthlyCents < 1) {
+      throw new Error('Counter with a monthly salary in cents.')
+    }
+    db.prepare(`UPDATE contracts SET negotiation_status = 'countered', counter_monthly_cents = ? WHERE id = ?`).run(monthlyCents, contractId)
+    return readContract(db, careerId, contractId)
+  }
+  db.exec('BEGIN')
+  try {
+    if (contract.negotiationStatus === 'countered') {
+      if (!canOfferContract(career.role)) throw new Error('A general manager accepts a counter. Club cash was not changed.')
+      if (contract.counterMonthlyCents == null) throw new Error('The counter has no salary.')
+      activateContract(db, career, contractId, contract.counterMonthlyCents, {
+        months: contract.months,
+        monthlySalaryCents: contract.counterMonthlyCents,
+        signingBonusCents: contract.signingBonusCents,
+        transferFeeCents: contract.transferFeeCents,
+        performanceBonusCents: contract.performanceBonusCents,
+        championshipBonusCents: contract.championshipBonusCents,
+      })
+    } else if (isPlayerRole(career.role) && person.kind === 'created') {
+      activateContract(db, career, contractId, contract.monthlySalaryCents, {
+        months: contract.months,
+        monthlySalaryCents: contract.monthlySalaryCents,
+        signingBonusCents: contract.signingBonusCents,
+        transferFeeCents: contract.transferFeeCents,
+        performanceBonusCents: contract.performanceBonusCents,
+        championshipBonusCents: contract.championshipBonusCents,
+      })
+    } else {
+      throw new Error('The created player reviews this offer.')
+    }
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+  return readContract(db, careerId, contractId)
+}
+
+export function releaseContract(db: DatabaseSync, careerId: string, contractId: string): ContractRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canOfferContract(career.role)) throw new Error('This role cannot release a club contract.')
+  const contract = readContract(db, careerId, contractId)
+  if (contract.status !== 'active') throw new Error('Only an active contract can be released.')
+  db.prepare(`UPDATE contracts SET status = 'released' WHERE id = ?`).run(contractId)
+  db.prepare(`UPDATE scheduled_payments SET status = 'cancelled' WHERE contract_id = ? AND status IN ('scheduled', 'contingent')`).run(contractId)
+  db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+    randomUUID(),
+    careerId,
+    `${contract.personName} was released. Future scheduled payments were cancelled. Completed payments stay on the ledger.`,
+    career.currentDay,
+    'in_universe_generated',
+  )
+  return readContract(db, careerId, contractId)
+}
+
+export function renewContract(db: DatabaseSync, careerId: string, contractId: string, terms: ContractTerms): ContractRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canOfferContract(career.role)) throw new Error('This role cannot renew a club contract.')
+  const current = readContract(db, careerId, contractId)
+  if (current.status !== 'active') throw new Error('Only an active contract can be renewed.')
+  validateTerms(terms)
+  db.exec('BEGIN')
+  try {
+    db.prepare(`UPDATE scheduled_payments SET status = 'cancelled' WHERE contract_id = ? AND status = 'scheduled' AND due_on > ?`).run(
+      contractId,
+      career.currentDay,
+    )
+    db.prepare(`UPDATE contracts SET status = 'renewed' WHERE id = ?`).run(contractId)
+    const id = insertContractRow(db, career, current.personId, terms, 'offered', 'offered', null)
+    activateContract(db, career, id, terms.monthlySalaryCents, terms)
+    db.exec('COMMIT')
+    return readContract(db, careerId, id)
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+export function hireStaff(db: DatabaseSync, careerId: string, name: string): PersonRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canOfferContract(career.role)) throw new Error('This role cannot hire staff.')
+  const trimmed = name.trim()
+  if (trimmed.length < 2 || trimmed.length > 32) throw new Error('Use a staff name of 2 to 32 characters. Do not enter a real coach who is not in the source snapshot.')
+  const id = insertPerson(db, careerId, {
+    kind: 'staff',
+    displayName: trimmed,
+    country: null,
+    starterSlot: null,
+    ovr: 60,
+    potential: 70,
+    playstyle: 'balanced',
+    ratingProvenance: 'user_selected',
+  })
+  const person = getPerson(db, careerId, id)
+  if (!person) throw new Error('Staff record was not saved.')
+  return person
+}
+
+function settleDueUnlocked(db: DatabaseSync, careerId: string): void {
+  repairFinanceAccounts(db)
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  const due = db
+    .prepare(
+      `SELECT s.id, s.kind, s.amount_cents, s.person_id, p.kind AS person_kind, p.display_name
+       FROM scheduled_payments s JOIN people p ON p.id = s.person_id
+       WHERE s.career_id = ? AND s.status = 'scheduled' AND s.due_on IS NOT NULL AND s.due_on <= ?`,
+    )
+    .all(careerId, career.currentDay) as Array<{
+    id: string
+    kind: string
+    amount_cents: number
+    person_id: string
+    person_kind: string
+    display_name: string
+  }>
+  for (const payment of due) {
+    const key = `payment:${payment.id}`
+    const posted = db.prepare('SELECT id FROM journal_entries WHERE idempotency_key = ?').get(key) as { id: string } | undefined
+    if (posted) {
+      db.prepare(`UPDATE scheduled_payments SET status = 'completed' WHERE id = ?`).run(payment.id)
+      continue
+    }
+    const cash = accountBalances(db, careerId).find((account) => account.kind === 'team_cash')?.balanceCents ?? 0
+    if (cash < payment.amount_cents) {
+      const noticeKind = `unpaid:${payment.id}`
+      const already = db.prepare('SELECT id FROM notifications WHERE career_id = ? AND kind = ?').get(careerId, noticeKind)
+      if (!already) {
+        db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+          randomUUID(),
+          careerId,
+          `${payment.display_name} is owed a payment and the club cannot afford it. It stays scheduled.`,
+          career.currentDay,
+          noticeKind,
+        )
+      }
+      continue
+    }
+    const entryId = randomUUID()
+    db.prepare(`INSERT INTO journal_entries (id, career_id, posted_on, memo, idempotency_key) VALUES (?, ?, ?, ?, ?)`).run(
+      entryId,
+      careerId,
+      career.currentDay,
+      `${payment.kind.replaceAll('_', ' ')} for ${payment.display_name}`,
+      key,
+    )
+    const destination = payment.kind === 'transfer_installment' ? 'transfer_expense' : payment.person_kind === 'staff' ? 'staff_cash' : 'player_cash'
+    db.prepare(`INSERT INTO journal_lines (id, entry_id, account_id, debit_cents, credit_cents) VALUES (?, ?, ?, ?, ?)`).run(
+      randomUUID(),
+      entryId,
+      accountId(db, careerId, destination),
+      payment.amount_cents,
+      0,
+    )
+    db.prepare(`INSERT INTO journal_lines (id, entry_id, account_id, debit_cents, credit_cents) VALUES (?, ?, ?, ?, ?)`).run(
+      randomUUID(),
+      entryId,
+      accountId(db, careerId, 'team_cash'),
+      0,
+      payment.amount_cents,
+    )
+    db.prepare(`UPDATE scheduled_payments SET status = 'completed' WHERE id = ?`).run(payment.id)
+    db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+      randomUUID(),
+      careerId,
+      `Paid ${payment.kind.replaceAll('_', ' ')} to ${payment.display_name}. Posted once on the ledger.`,
+      career.currentDay,
+      'payroll',
+    )
+  }
+  const expiring = db
+    .prepare(`SELECT c.id, p.display_name FROM contracts c JOIN people p ON p.id = c.person_id WHERE c.career_id = ? AND c.status = 'active' AND c.end_on >= ? AND c.end_on <= ?`)
+    .all(careerId, career.currentDay, addDays(career.currentDay, 14)) as Array<{ id: string; display_name: string }>
+  for (const contract of expiring) {
+    const kind = `contract_expiring:${contract.id}`
+    const already = db.prepare('SELECT id FROM notifications WHERE career_id = ? AND kind = ?').get(careerId, kind)
+    if (!already) {
+      db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+        randomUUID(),
+        careerId,
+        `${contract.display_name} has a contract that expires within 14 days.`,
+        career.currentDay,
+        kind,
+      )
+    }
+  }
+}
+
+export function settleDue(db: DatabaseSync, careerId: string): void {
+  db.exec('BEGIN')
+  try {
+    settleDueUnlocked(db, careerId)
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+export function askCeo(db: DatabaseSync, careerId: string, kind: 'budget' | 'cash_injection', amountCents: number): BoardDecision {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canSpendClubMoney(career.role)) throw new Error('This role cannot ask the CEO to move club money or budgets.')
+  if (kind !== 'budget' && kind !== 'cash_injection') throw new Error('Choose a budget increase or a cash injection.')
+  if (!Number.isInteger(amountCents) || amountCents <= 0) throw new Error('The request amount must be a positive number of cents.')
+  const id = randomUUID()
+  let status = 'rejected'
+  let note = 'The CEO rejected the request.'
+  db.exec('BEGIN')
+  try {
+    if (kind === 'budget') {
+      const cap = Math.floor(career.wageBudgetWeeklyCents * 0.2)
+      if (amountCents <= cap) {
+        status = 'approved'
+        db.prepare('UPDATE careers SET wage_budget_weekly_cents = wage_budget_weekly_cents + ? WHERE id = ?').run(amountCents, careerId)
+        note = 'The CEO approved a wage-budget increase. Club cash did not change.'
+      } else {
+        note = 'The CEO rejected a wage-budget increase above 20 percent. Club cash did not change.'
+      }
+    } else {
+      const prior = db
+        .prepare(`SELECT id FROM board_decisions WHERE career_id = ? AND kind = 'cash_injection' AND status = 'approved'`)
+        .get(careerId)
+      if (prior) note = 'The CEO already authorized one cash injection for this career. Cash was not added again.'
+      else if (amountCents > 100_000_000) note = 'The CEO rejected a cash injection above $1,000,000.00.'
+      else {
+        status = 'approved'
+        const entryId = randomUUID()
+        db.prepare(`INSERT INTO journal_entries (id, career_id, posted_on, memo, idempotency_key) VALUES (?, ?, ?, ?, ?)`).run(
+          entryId,
+          careerId,
+          career.currentDay,
+          'CEO cash injection',
+          `cash-injection:${id}`,
+        )
+        db.prepare(`INSERT INTO journal_lines (id, entry_id, account_id, debit_cents, credit_cents) VALUES (?, ?, ?, ?, ?)`).run(
+          randomUUID(),
+          entryId,
+          accountId(db, careerId, 'team_cash'),
+          amountCents,
+          0,
+        )
+        db.prepare(`INSERT INTO journal_lines (id, entry_id, account_id, debit_cents, credit_cents) VALUES (?, ?, ?, ?, ?)`).run(
+          randomUUID(),
+          entryId,
+          accountId(db, careerId, 'owner_equity'),
+          0,
+          amountCents,
+        )
+        note = 'The CEO authorized a cash injection. This is new cash, separate from the transfer budget.'
+      }
+    }
+    db.prepare(
+      `INSERT INTO board_decisions (id, career_id, kind, status, amount_cents, note, created_on, decided_on)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, careerId, kind, status, amountCents, note, career.currentDay, career.currentDay)
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+  const decision = listBoardDecisions(db, careerId).find((item) => item.id === id)
+  if (!decision) throw new Error('The CEO decision was not saved.')
+  return decision
 }
 
 export function getSetting(db: DatabaseSync, key: string): string | null {

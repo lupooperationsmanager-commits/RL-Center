@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ROLE_LABEL, canSpendClubMoney, formatMoney } from '@rl-center/domain'
-import type { Career, Finance, Fixture, Notice, Person } from '../api'
+import type { BoardDecision, Career, Finance, Fixture, Notice, PaymentRecord, Person, StandingRecord } from '../api'
 import { api } from '../api'
 import { DESKTOP_APPS, crlMarkUrl, rlcsMarkUrl, wallpaperUrl, type DesktopAppId } from '../branding'
 import { formatCareerDay } from '../format'
@@ -23,24 +23,33 @@ export function DesktopScreen({
   const [people, setPeople] = useState<Person[]>([])
   const [fixtures, setFixtures] = useState<Fixture[]>([])
   const [notices, setNotices] = useState<Notice[]>([])
+  const [payments, setPayments] = useState<PaymentRecord[]>([])
+  const [standings, setStandings] = useState<StandingRecord[]>([])
+  const [decisions, setDecisions] = useState<BoardDecision[]>([])
   const [profileId, setProfileId] = useState<string | null>(null)
   const [appId, setAppId] = useState<DesktopAppId | null>(initialApp)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   async function reload() {
-    const [nextCareer, nextFinance, nextPeople, nextFixtures, nextNotices] = await Promise.all([
+    const [nextCareer, nextFinance, nextPeople, nextFixtures, nextNotices, nextPayments, nextStandings, nextDecisions] = await Promise.all([
       api().getCareer(careerId),
       api().getFinance(careerId),
       api().listPeople(careerId),
       api().listFixtures(careerId),
       api().listNotices(careerId),
+      api().listPayments(careerId),
+      api().listStandings(careerId),
+      api().listDecisions(careerId),
     ])
     setCareer(nextCareer)
     setFinance(nextFinance)
     setPeople(nextPeople)
     setFixtures(nextFixtures)
     setNotices(nextNotices)
+    setPayments(nextPayments)
+    setStandings(nextStandings)
+    setDecisions(nextDecisions)
   }
 
   useEffect(() => {
@@ -79,8 +88,8 @@ export function DesktopScreen({
     setError(null)
     try {
       const next = await api().advanceDay(careerId)
-      setCareer(next)
-      setNotice(`Advanced to ${next.currentDay}. No salary was due, so cash did not change.`)
+      await reload()
+      setNotice(`Advanced to ${next.currentDay}. Due salaries and fees were checked once.`)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'The day did not advance.')
     }
@@ -156,6 +165,7 @@ export function DesktopScreen({
               people={people}
               fixture={nextFixture}
               notices={notices}
+              standings={standings}
               onAdvance={() => void advance()}
               onSimulate={() => void simulate()}
             />
@@ -168,8 +178,20 @@ export function DesktopScreen({
           ) : null}
           {appId === 'news' ? <NewsApp notices={notices} /> : null}
           {appId === 'chats' ? <ChatsApp /> : null}
-          {appId === 'board' ? <BoardApp career={career} teamCash={teamCash} /> : null}
-          {appId === 'bank' ? <BankApp career={career} finance={finance} teamCash={teamCash} playerCash={playerCash} /> : null}
+          {appId === 'board' ? (
+            <BoardApp
+              career={career}
+              teamCash={teamCash}
+              decisions={decisions}
+              onAsk={async (kind, amount) => {
+                await api().askCeo(career.id, kind, amount)
+                await reload()
+              }}
+            />
+          ) : null}
+          {appId === 'bank' ? (
+            <BankApp career={career} finance={finance} teamCash={teamCash} playerCash={playerCash} payments={payments} />
+          ) : null}
           {appId === 'setup' ? <SetupScreen userData={userData} onBack={() => setAppId(null)} /> : null}
         </div>
       ) : null}
@@ -233,6 +255,7 @@ function HomeApp({
   people,
   fixture,
   notices,
+  standings,
   onAdvance,
   onSimulate,
 }: {
@@ -242,6 +265,7 @@ function HomeApp({
   people: Person[]
   fixture: Fixture | null
   notices: Notice[]
+  standings: StandingRecord[]
   onAdvance: () => void
   onSimulate: () => void
 }) {
@@ -256,6 +280,11 @@ function HomeApp({
               {formatCareerDay(fixture.matchDay)} · {fixture.opponentName}
             </p>
             <p>{fixture.status === 'scheduled' ? 'Scheduled. Not played.' : `Simulated ${fixture.yourScore}-${fixture.opponentScore}. Not a live Rocket League match.`}</p>
+            {fixture.opponentPlayers && fixture.opponentPlayers.length > 0 ? (
+              <p className="money-note">Snapshot roster: {fixture.opponentPlayers.join(', ')}. Not a confirmed match-day lineup.</p>
+            ) : (
+              <p className="money-note">No confirmed roster is stored for this opponent.</p>
+            )}
             {fixture.status === 'scheduled' ? (
               <button type="button" className="primary" onClick={onSimulate}>
                 Simulate this match
@@ -277,7 +306,7 @@ function HomeApp({
         <button type="button" className="ghost" onClick={onAdvance} style={{ marginTop: 16 }}>
           Advance one day
         </button>
-        <p className="money-note">Advancing the day does not pay wages until a contract exists. Cash stays on the ledger.</p>
+        <p className="money-note">Advancing the day posts each due salary, bonus, and installment once. A future payment stays scheduled.</p>
       </section>
       <section className="panel">
         <h2>{career.teamName}</h2>
@@ -293,6 +322,17 @@ function HomeApp({
             <span>{person.displayName}</span>
             <span>
               {person.games} games · {person.goals} goals
+            </span>
+          </div>
+        ))}
+        <h3>Standings</h3>
+        <p className="money-note">Career simulation. Not an official league table.</p>
+        {standings.length === 0 ? <p>No table is saved for this snapshot.</p> : null}
+        {standings.slice(0, 8).map((row) => (
+          <div className="roster-person" key={row.teamId}>
+            <span>{row.teamName}</span>
+            <span>
+              {row.played} played · {row.points} pts
             </span>
           </div>
         ))}
@@ -329,7 +369,29 @@ function ChatsApp() {
   )
 }
 
-function BoardApp({ career, teamCash }: { career: Career; teamCash: number }) {
+function BoardApp({
+  career,
+  teamCash,
+  decisions,
+  onAsk,
+}: {
+  career: Career
+  teamCash: number
+  decisions: BoardDecision[]
+  onAsk: (kind: 'budget' | 'cash_injection', amountCents: number) => Promise<void>
+}) {
+  const [note, setNote] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const allowed = canSpendClubMoney(career.role)
+  async function ask(kind: 'budget' | 'cash_injection', amountCents: number) {
+    setError(null)
+    try {
+      await onAsk(kind, amountCents)
+      setNote('The CEO recorded a decision.')
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The CEO did not record a decision.')
+    }
+  }
   return (
     <section className="panel">
       <h2>Board of Executives</h2>
@@ -337,7 +399,29 @@ function BoardApp({ career, teamCash }: { career: Career; teamCash: number }) {
       <p>Team cash {formatMoney(teamCash)}</p>
       <p>Approved transfer budget {formatMoney(career.transferBudgetCents)}</p>
       <p>Weekly wage budget {formatMoney(career.wageBudgetWeeklyCents)}</p>
-      <p className="money-note">No budget request is waiting. Approving a future budget increase will not add cash by itself.</p>
+      {allowed ? (
+        <div className="slot-row">
+          <button type="button" onClick={() => void ask('budget', Math.floor(career.wageBudgetWeeklyCents * 0.1))}>
+            Ask for a 10% wage budget increase
+          </button>
+          <button type="button" onClick={() => void ask('cash_injection', 50_000_000)}>
+            Ask for a $500,000.00 cash injection
+          </button>
+        </div>
+      ) : (
+        <p className="money-note">This role can read the board and cannot request club money.</p>
+      )}
+      {note ? <p>{note}</p> : null}
+      {error ? <p className="error">{error}</p> : null}
+      {decisions.length === 0 ? <p className="money-note">No CEO decision is saved yet.</p> : null}
+      {decisions.map((decision) => (
+        <div className="roster-person" key={decision.id}>
+          <span>
+            {decision.createdOn} · {decision.kind} · {decision.status}
+          </span>
+          <span>{decision.note}</span>
+        </div>
+      ))}
     </section>
   )
 }
@@ -347,12 +431,16 @@ function BankApp({
   finance,
   teamCash,
   playerCash,
+  payments,
 }: {
   career: Career
   finance: Finance | null
   teamCash: number
   playerCash: number
+  payments: PaymentRecord[]
 }) {
+  const staff = finance?.accounts.find((account) => account.kind === 'staff_cash')?.balanceCents ?? 0
+  const scheduled = payments.filter((payment) => payment.status === 'scheduled').reduce((sum, payment) => sum + payment.amountCents, 0)
   return (
     <section className="panel">
       <h2>RL center Bank</h2>
@@ -364,6 +452,31 @@ function BankApp({
         <span>{career.characterName} personal bank</span>
         <span>{formatMoney(playerCash)}</span>
       </div>
+      <div className="account-row">
+        <span>Staff bank</span>
+        <span>{formatMoney(staff)}</span>
+      </div>
+      <div className="account-row">
+        <span>Transfer budget</span>
+        <span>{formatMoney(career.transferBudgetCents)}</span>
+      </div>
+      <div className="account-row">
+        <span>Scheduled commitments</span>
+        <span>{formatMoney(scheduled)}</span>
+      </div>
+      <p className="money-note">Budget is not cash. Scheduled payments leave the club bank only on their due date, and only once.</p>
+      <h3>Scheduled and completed</h3>
+      {payments.length === 0 ? <p>No contract payments are saved.</p> : null}
+      {payments.map((payment) => (
+        <div className="roster-person" key={payment.id}>
+          <span>
+            {payment.dueOn ?? 'If earned'} · {payment.personName} · {payment.kind.replaceAll('_', ' ')}
+          </span>
+          <span>
+            {formatMoney(payment.amountCents)} · {payment.status === 'completed' ? 'Completed' : payment.status}
+          </span>
+        </div>
+      ))}
       <h3>Journal</h3>
       {finance?.lines.map((line) => (
         <div className="roster-person" key={`${line.entryId}-${line.accountName}-${line.debitCents}-${line.creditCents}`}>

@@ -6,8 +6,12 @@ import {
   canEditPersonRating,
   canSpendClubMoney,
   canUploadPortrait,
+  addMonths,
+  canOfferContract,
   estimateOvr,
+  expectedMonthlyCents,
   initialMenuFocus,
+  judgeOffer,
   menuAction,
   moveMenuFocus,
   pairChemistry,
@@ -100,6 +104,17 @@ describe('rl center ratings', () => {
     expect(canEditPersonRating('road_to_champion', false)).toBe(false)
     expect(canEditPersonRating('road_to_champion', true)).toBe(true)
     expect(canUploadPortrait('road_to_champion', false)).toBe(false)
+  })
+
+  it('judges a contract from the ask and keeps months on the calendar', () => {
+    const ask = expectedMonthlyCents(80, 90)
+    expect(judgeOffer(ask, ask)).toBe('accept')
+    expect(judgeOffer(ask, Math.round(ask * 0.8))).toBe('counter')
+    expect(judgeOffer(ask, Math.round(ask * 0.5))).toBe('reject')
+    expect(addMonths('2026-12-01', 1)).toBe('2027-01-01')
+    expect(canOfferContract('general_manager')).toBe(true)
+    expect(canOfferContract('road_to_champion')).toBe(false)
+    expect(canOfferContract('head_coach')).toBe(false)
   })
 
   it('accepts png bytes and rejects a short file', () => {
