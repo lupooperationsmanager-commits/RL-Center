@@ -6,6 +6,7 @@ export default defineConfig({
     alias: {
       '@rl-center/domain': path.resolve(__dirname, 'packages/domain/src/index.ts'),
       '@rl-center/database': path.resolve(__dirname, 'packages/database/src/index.ts'),
+      '@rl-center/bridge-protocol': path.resolve(__dirname, 'packages/bridge-protocol/src/index.ts'),
     },
   },
   test: {

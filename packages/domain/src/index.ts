@@ -352,6 +352,20 @@ export function canOfferContract(role: CareerRole): boolean {
   return role === 'general_manager' || role === 'gm_player'
 }
 
+/** A played Rocket League match is for the person controlling the car. Managers simulate or coach. */
+export function canPlayMatch(role: CareerRole): boolean {
+  return role === 'road_to_champion' || role === 'gm_player'
+}
+
+export function lanStatus(sharedPublicIp: boolean): { status: 'not_verified'; detail: string } {
+  return {
+    status: 'not_verified',
+    detail: sharedPublicIp
+      ? 'A shared public IP does not show that two computers can connect. LAN is not verified.'
+      : 'LAN host and join have not been tested on two machines.',
+  }
+}
+
 export const TACTICS = ['aggressive', 'defensive', 'possession', 'mechanical', 'balanced'] as const
 export type Tactic = (typeof TACTICS)[number]
 
@@ -422,13 +436,13 @@ export function moraleAdjustedChemistry(base: number | null, morales: number[]):
   return clampRating(base + Math.round((average - 70) / 10))
 }
 
-export const CHAT_CHOICES = ['promise_start', 'bench_this_week', 'decide_later'] as const
+export const CHAT_CHOICES = ['promise_start', 'promise_training', 'bench_this_week', 'decide_later'] as const
 export type ChatChoice = (typeof CHAT_CHOICES)[number]
 
 export type ChoiceEffect = {
   moraleDelta: number
   relationshipDelta: number
-  expectation: 'playing_time' | null
+  expectation: 'playing_time' | 'training' | null
   coachLine: string
   boardNote: string
   confidenceDelta: number
@@ -442,6 +456,16 @@ export function chatChoiceEffect(choice: ChatChoice, traits: { professionalism: 
       expectation: 'playing_time',
       coachLine: 'The coach saved the promise and will keep that player in mind for the next starting three.',
       boardNote: 'The board noted a playing-time promise. Confidence depends on whether the next match keeps it.',
+      confidenceDelta: 0,
+    }
+  }
+  if (choice === 'promise_training') {
+    return {
+      moraleDelta: 4,
+      relationshipDelta: 3,
+      expectation: 'training',
+      coachLine: 'The coach saved a training promise for this week.',
+      boardNote: 'The board noted a private training promise. It was not published as news.',
       confidenceDelta: 0,
     }
   }

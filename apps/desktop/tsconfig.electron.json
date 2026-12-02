@@ -6,8 +6,9 @@
     "baseUrl": "../..",
     "paths": {
       "@rl-center/domain": ["packages/domain/src/index.ts"],
-      "@rl-center/database": ["packages/database/src/index.ts"]
+      "@rl-center/database": ["packages/database/src/index.ts"],
+      "@rl-center/bridge-protocol": ["packages/bridge-protocol/src/index.ts"]
     }
   },
-  "include": ["electron", "../../packages/domain/src/index.ts", "../../packages/database/src/index.ts"]
+  "include": ["electron", "../../packages/domain/src/index.ts", "../../packages/database/src/index.ts", "../../packages/bridge-protocol/src/index.ts"]
 }

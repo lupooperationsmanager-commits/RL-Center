@@ -233,6 +233,24 @@ export function App() {
         await refresh()
         setScreen({ id: 'desktop', careerId: career.id, app: 'chats' })
       },
+      async openPlayDemo() {
+        const career = await api().createCareer({
+          name: 'Play save',
+          role: 'road_to_champion',
+          characterName: 'Lupo',
+          country: 'France',
+          sheet: '2027 RLCS Kickoff',
+          teamId: 'rlcs:gentle-mates',
+          seriesLength: 'shortened',
+          difficulty: 'professional',
+          startingRating: 60,
+        })
+        const people = await api().listPeople(career.id)
+        const created = people.find((person) => person.kind === 'created')
+        if (created) await api().setStarter(career.id, created.id, 2)
+        await refresh()
+        setScreen({ id: 'desktop', careerId: career.id, app: 'home' })
+      },
     }
   }, [refresh])
 

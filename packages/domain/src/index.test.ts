@@ -3,6 +3,7 @@ import {
   addDays,
   attributesAround,
   canEditLineup,
+  canPlayMatch,
   canEditPersonRating,
   canSpendClubMoney,
   canUploadPortrait,
@@ -15,6 +16,7 @@ import {
   chatChoiceEffect,
   developmentGain,
   judgeOffer,
+  lanStatus,
   menuAction,
   moveMenuFocus,
   pairChemistry,
@@ -107,6 +109,12 @@ describe('rl center ratings', () => {
     expect(canEditPersonRating('road_to_champion', false)).toBe(false)
     expect(canEditPersonRating('road_to_champion', true)).toBe(true)
     expect(canUploadPortrait('road_to_champion', false)).toBe(false)
+    expect(canPlayMatch('road_to_champion')).toBe(true)
+    expect(canPlayMatch('gm_player')).toBe(true)
+    expect(canPlayMatch('general_manager')).toBe(false)
+    expect(canPlayMatch('head_coach')).toBe(false)
+    expect(lanStatus(true).status).toBe('not_verified')
+    expect(lanStatus(true).detail).toMatch(/shared public IP/)
   })
 
   it('judges a contract from the ask and keeps months on the calendar', () => {

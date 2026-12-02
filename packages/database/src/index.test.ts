@@ -9,6 +9,7 @@ import {
   advanceCareerDay,
   askCeo,
   assignEditorPlayer,
+  cancelMockBridge,
   createCareer,
   createCareerFromEditor,
   createEditorClub,
@@ -25,6 +26,7 @@ import {
   setTactic,
   signTransfer,
   ensureSquad,
+  getCarPreset,
   getCareer,
   getSetting,
   hireStaff,
@@ -45,10 +47,13 @@ import {
   offerContract,
   replaceEditorClub,
   updateEditorPlayer,
+  recordExpectation,
   openDatabase,
   requestOwnContract,
   respondToContract,
+  runMockBridge,
   rolloverSeason,
+  setCarPreset,
   setPersonOvr,
   setPortraitPath,
   setSetting,
@@ -747,15 +752,16 @@ describe('careers and ledger', () => {
     ])
     const playerCareer = createCareer(db, input, team)
     const first = listConversations(db, career.id)
-    expect(first).toHaveLength(1)
-    expect(first[0]?.messages[0]?.body).toMatch(/start the next match/)
-    expect(listConversations(db, career.id)).toHaveLength(1)
-    expect(listCareerEvents(db, career.id).filter((event) => event.headline.includes('asked to start'))).toHaveLength(1)
-    const speaker = listPeople(db, career.id).find((person) => person.id === first[0]?.personId)
+    expect(first).toHaveLength(3)
+    const zenThread = first.find((thread) => thread.personName === 'zen')
+    expect(zenThread?.messages[0]?.body).toMatch(/start the next match/)
+    expect(listConversations(db, career.id)).toHaveLength(3)
+    expect(listCareerEvents(db, career.id).filter((event) => event.headline.includes('asked to start'))).toHaveLength(0)
+    const speaker = listPeople(db, career.id).find((person) => person.id === zenThread?.personId)
     expect(speaker?.displayName).toBe('zen')
     expect(speaker?.morale).toBe(70)
     const cash = accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents
-    const saved = replyToChat(db, career.id, first[0]?.id ?? '', 'promise_start')
+    const saved = replyToChat(db, career.id, zenThread?.id ?? '', 'promise_start')
     expect(saved.status).toBe('resolved')
     expect(saved.messages.some((message) => message.body === 'You start the next match.')).toBe(true)
     expect(saved.messages.some((message) => message.senderKind === 'coach' && message.body.includes('saved the promise'))).toBe(true)
@@ -766,10 +772,11 @@ describe('careers and ledger', () => {
     expect(getCareer(db, career.id)?.boardConfidence).toBe(70)
     expect(listBoardDecisions(db, career.id).some((decision) => decision.kind === 'playing_time' && decision.amountCents === 0 && decision.note.includes('playing-time promise'))).toBe(true)
     expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe(cash)
-    expect(() => replyToChat(db, career.id, first[0]?.id ?? '', 'promise_start')).toThrow(/already saved/)
+    expect(() => replyToChat(db, career.id, zenThread?.id ?? '', 'promise_start')).toThrow(/already saved/)
+    expect(listCareerEvents(db, career.id).some((event) => event.headline.includes('promised'))).toBe(false)
     const playerThread = listConversations(db, playerCareer.id)[0]
     expect(() => replyToChat(db, playerCareer.id, playerThread?.id ?? '', 'promise_start')).toThrow(/cannot set the lineup/)
-    expect(listCareerEvents(db, career.id).filter((event) => event.headline.includes('asked to start'))).toHaveLength(1)
+    expect(listCareerEvents(db, career.id).filter((event) => event.headline.includes('asked to start'))).toHaveLength(0)
     const sable = createEditorPlayer(db, {
       clubId: null,
       displayName: 'Sable',
@@ -793,9 +800,66 @@ describe('careers and ledger', () => {
     expect(benched?.morale).toBe(68)
     expect(benched?.relationshipManagement).toBe(58)
     expect(getCareer(db, career.id)?.boardConfidence).toBe(66)
-    expect(listCareerEvents(db, career.id).some((event) => event.headline.includes('was left out'))).toBe(true)
+    expect(listCareerEvents(db, career.id).some((event) => event.headline.includes('was left out'))).toBe(false)
     simulateNextFixture(db, career.id)
     expect(listPeople(db, career.id).find((person) => person.displayName === 'zen')?.morale).toBe(68)
+  })
+
+  it('files a mock bridge result once and keeps a real player preset empty', () => {
+    const file = tempFile()
+    const db = openDatabase(file)
+    const career = createCareer(db, input, team, '2026-12-01T00:00:00.000Z', [
+      { team: 'Team Vitality', teamId: 'rlcs:team-vitality' },
+    ])
+    const created = listPeople(db, career.id).find((person) => person.kind === 'created')
+    const imported = listPeople(db, career.id).find((person) => person.kind === 'imported')
+    if (!created || !imported) throw new Error('missing player')
+    expect(getCarPreset(db, career.id, imported.id).provenance).toBe('unknown')
+    expect(() =>
+      setCarPreset(db, career.id, imported.id, { body: 'Fennec', paint: 'Blue', wheels: 'OEM', boost: 'Standard', trail: 'None', goalExplosion: 'Classic' }),
+    ).toThrow(/will not invent/)
+    expect(setStarter(db, career.id, created.id, 2).starterSlot).toBe(2)
+    const preset = setCarPreset(db, career.id, created.id, {
+      body: 'Fennec',
+      paint: 'Black',
+      wheels: 'Cristiano',
+      boost: 'Standard',
+      trail: 'None',
+      goalExplosion: 'Classic',
+    })
+    expect(preset.forceTeamDecal).toBe(0)
+    expect(preset.provenance).toBe('user_selected')
+    const manager = createCareer(db, { ...input, name: 'Manager', role: 'general_manager', startingRating: null }, team, '2026-12-01T00:00:00.000Z', [
+      { team: 'Team Vitality', teamId: 'rlcs:team-vitality' },
+    ])
+    expect(() => runMockBridge(db, manager.id)).toThrow(/cannot file a played match/)
+    const cancelled = cancelMockBridge(db, career.id)
+    expect(cancelled.status).toBe('scheduled')
+    expect(cancelled.yourScore).toBeNull()
+    const played = runMockBridge(db, career.id)
+    expect(played.resultSource).toBe('mock_bridge')
+    expect(played.yourScore).toBe(3)
+    expect(played.opponentScore).toBe(1)
+    const lupo = listPeople(db, career.id).find((person) => person.displayName === 'Lupo')
+    expect(lupo?.goals).toBe(1)
+    expect(lupo?.shots).toBe(2)
+    expect(listStandings(db, career.id).find((row) => row.teamId === career.teamId)?.points).toBe(3)
+    expect(() => runMockBridge(db, career.id)).toThrow(/No scheduled match/)
+    expect(listCareerEvents(db, career.id).some((event) => event.body.includes('Not a Rocket League match'))).toBe(true)
+    recordExpectation(db, manager.id, listPeople(db, manager.id)[0].id, 'contract')
+    const ask = expectedMonthlyCents(listPeople(db, manager.id)[0].ovr, listPeople(db, manager.id)[0].potential)
+    offerContract(db, manager.id, listPeople(db, manager.id)[0].id, {
+      months: 2,
+      monthlySalaryCents: ask,
+      signingBonusCents: 0,
+      transferFeeCents: 0,
+      performanceBonusCents: 0,
+      championshipBonusCents: 0,
+    })
+    expect(listBoardDecisions(db, manager.id).some((decision) => decision.kind === 'contract' && decision.status === 'kept')).toBe(true)
+    const again = openDatabase(file)
+    expect(listFixtures(again, career.id).find((fixture) => fixture.id === played.id)?.resultSource).toBe('mock_bridge')
+    expect(listPeople(again, career.id).find((person) => person.displayName === 'Lupo')?.goals).toBe(1)
   })
 
   it('stores the launcher setting', () => {
