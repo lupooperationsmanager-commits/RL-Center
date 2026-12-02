@@ -42,7 +42,7 @@ import {
   type PlayStyle,
   type SeriesLength,
 } from '@rl-center/domain'
-import { mockCancelScript, mockMatchScript, reduceBridge } from '@rl-center/bridge-protocol'
+import { canFileRocketLeagueResult, mockCancelScript, mockMatchScript, reduceBridge, type BridgeMessage } from '@rl-center/bridge-protocol'
 
 export type RosterTeam = {
   sheet: string
@@ -424,6 +424,7 @@ function migrate(db: DatabaseSync): void {
       boost TEXT NOT NULL,
       trail TEXT NOT NULL,
       goal_explosion TEXT NOT NULL,
+      decal TEXT NOT NULL DEFAULT '',
       force_team_decal INTEGER NOT NULL DEFAULT 0 CHECK (force_team_decal = 0),
       provenance TEXT NOT NULL
     );
@@ -460,6 +461,10 @@ function migrate(db: DatabaseSync): void {
   if (!version8) {
     db.prepare('INSERT INTO schema_migrations (version) VALUES (8)').run()
   }
+  const version9 = db.prepare('SELECT version FROM schema_migrations WHERE version = 9').get()
+  if (!version9) {
+    db.prepare('INSERT INTO schema_migrations (version) VALUES (9)').run()
+  }
   ensureColumn(db, 'accounts', 'person_id', 'ALTER TABLE accounts ADD COLUMN person_id TEXT')
   ensureColumn(db, 'people', 'shots', 'ALTER TABLE people ADD COLUMN shots INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'people', 'editor_player_id', 'ALTER TABLE people ADD COLUMN editor_player_id TEXT')
@@ -479,6 +484,7 @@ function migrate(db: DatabaseSync): void {
   ensureColumn(db, 'fixtures', 'home_team_name', 'ALTER TABLE fixtures ADD COLUMN home_team_name TEXT')
   ensureColumn(db, 'fixtures', 'round', `ALTER TABLE fixtures ADD COLUMN round TEXT NOT NULL DEFAULT 'group'`)
   ensureColumn(db, 'fixtures', 'result_source', 'ALTER TABLE fixtures ADD COLUMN result_source TEXT')
+  ensureColumn(db, 'car_presets', 'decal', "ALTER TABLE car_presets ADD COLUMN decal TEXT NOT NULL DEFAULT ''")
   repairFinanceAccounts(db)
 }
 
@@ -3424,6 +3430,7 @@ export type CarPreset = {
   boost: string
   trail: string
   goalExplosion: string
+  decal: string
   forceTeamDecal: 0
   provenance: 'unknown' | 'user_selected'
 }
@@ -3431,10 +3438,10 @@ export type CarPreset = {
 export function getCarPreset(db: DatabaseSync, careerId: string, personId: string): CarPreset {
   if (!getPerson(db, careerId, personId)) throw new Error('Player was not found.')
   const row = db.prepare('SELECT * FROM car_presets WHERE person_id = ?').get(personId) as
-    | { body: string; paint: string; wheels: string; boost: string; trail: string; goal_explosion: string; provenance: 'user_selected' }
+    | { body: string; paint: string; wheels: string; boost: string; trail: string; goal_explosion: string; decal?: string; provenance: 'user_selected' }
     | undefined
   if (!row) {
-    return { body: '', paint: '', wheels: '', boost: '', trail: '', goalExplosion: '', forceTeamDecal: 0, provenance: 'unknown' }
+    return { body: '', paint: '', wheels: '', boost: '', trail: '', goalExplosion: '', decal: '', forceTeamDecal: 0, provenance: 'unknown' }
   }
   return {
     body: row.body,
@@ -3443,6 +3450,7 @@ export function getCarPreset(db: DatabaseSync, careerId: string, personId: strin
     boost: row.boost,
     trail: row.trail,
     goalExplosion: row.goal_explosion,
+    decal: row.decal ?? '',
     forceTeamDecal: 0,
     provenance: row.provenance,
   }
@@ -3452,7 +3460,7 @@ export function setCarPreset(
   db: DatabaseSync,
   careerId: string,
   personId: string,
-  input: { body: string; paint: string; wheels: string; boost: string; trail: string; goalExplosion: string; forceTeamDecal?: boolean },
+  input: { body: string; paint: string; wheels: string; boost: string; trail: string; goalExplosion: string; decal?: string; forceTeamDecal?: boolean },
 ): CarPreset {
   const person = getPerson(db, careerId, personId)
   if (!person) throw new Error('Player was not found.')
@@ -3460,15 +3468,16 @@ export function setCarPreset(
     throw new Error('No verified preset is on file for this player. This save will not invent one.')
   }
   if (input.forceTeamDecal) throw new Error('Team decals are not forced.')
-  const fields = [input.body, input.paint, input.wheels, input.boost, input.trail, input.goalExplosion]
+  const decal = (input.decal ?? '').trim()
+  const fields = [input.body, input.paint, input.wheels, input.boost, input.trail, input.goalExplosion, decal]
   if (fields.some((field) => field.trim().length > 40)) throw new Error('Each preset field must be 40 characters or fewer.')
   db.prepare(
-    `INSERT INTO car_presets (person_id, body, paint, wheels, boost, trail, goal_explosion, force_team_decal, provenance)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'user_selected')
+    `INSERT INTO car_presets (person_id, body, paint, wheels, boost, trail, goal_explosion, decal, force_team_decal, provenance)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'user_selected')
      ON CONFLICT(person_id) DO UPDATE SET
        body = excluded.body, paint = excluded.paint, wheels = excluded.wheels, boost = excluded.boost,
-       trail = excluded.trail, goal_explosion = excluded.goal_explosion, force_team_decal = 0, provenance = 'user_selected'`,
-  ).run(personId, input.body.trim(), input.paint.trim(), input.wheels.trim(), input.boost.trim(), input.trail.trim(), input.goalExplosion.trim())
+       trail = excluded.trail, goal_explosion = excluded.goal_explosion, decal = excluded.decal, force_team_decal = 0, provenance = 'user_selected'`,
+  ).run(personId, input.body.trim(), input.paint.trim(), input.wheels.trim(), input.boost.trim(), input.trail.trim(), input.goalExplosion.trim(), decal)
   return getCarPreset(db, careerId, personId)
 }
 
@@ -3570,4 +3579,84 @@ export function cancelMockBridge(db: DatabaseSync, careerId: string): FixtureRec
   const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled' && (item.homeTeamId == null || item.homeTeamId === career.teamId || item.opponentTeamId === career.teamId))
   if (!fixture) throw new Error('No scheduled match is saved.')
   return applyMockSession(db, career, fixture, mockCancelScript(MOCK_BRIDGE_TOKEN, fixture.id, randomUUID()), MOCK_BRIDGE_TOKEN)
+}
+
+export function settleLiveResult(
+  db: DatabaseSync,
+  careerId: string,
+  messages: BridgeMessage[],
+  token: string,
+  gate: { platform: string; pluginHandshake: 'none' | 'mock' | 'live' },
+): FixtureRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canPlayMatch(career.role)) throw new Error('This role cannot file a played match. Simulate the fixture for a career-simulation result.')
+  const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled' && (item.homeTeamId == null || item.homeTeamId === career.teamId || item.opponentTeamId === career.teamId))
+  if (!fixture) throw new Error('No scheduled match is saved.')
+  const outcome = reduceBridge(messages, token)
+  if (outcome.status === 'rejected') throw new Error(outcome.reason)
+  if (outcome.status === 'pending') throw new Error('The bridge has not finished the match.')
+  if (outcome.fixtureId !== fixture.id) throw new Error('The bridge named a different match. Nothing was written.')
+  const starters = assertThreeStarters(db, career.id)
+  if (outcome.status === 'result' && !canFileRocketLeagueResult(gate)) {
+    throw new Error('A Rocket League result was not filed. The fixture stays scheduled until a Windows live handshake.')
+  }
+  db.exec('BEGIN')
+  try {
+    outcome.eventIds.forEach((eventId, index) => {
+      db.prepare(
+        `INSERT INTO plugin_events (id, career_id, fixture_id, event_id, sequence, kind, source) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(randomUUID(), career.id, fixture.id, eventId, index + 1, outcome.status, outcome.status === 'result' ? 'rocket_league' : 'bridge_cancel')
+    })
+    if (outcome.status === 'cancelled') {
+      db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+        randomUUID(),
+        career.id,
+        'The match was cancelled on the bridge. The scheduled fixture was kept.',
+        career.currentDay,
+        'bridge_cancel',
+      )
+      db.exec('COMMIT')
+      const current = listFixtures(db, career.id).find((item) => item.id === fixture.id)
+      if (!current) throw new Error('The match was not saved.')
+      return current
+    }
+    const expected = new Set(starters.map((person) => person.displayName))
+    const received = new Set(outcome.players.map((player) => player.name))
+    if (expected.size !== received.size || [...expected].some((name) => !received.has(name))) {
+      throw new Error('The result names a player who is not in the saved lineup. Nothing was written.')
+    }
+    db.prepare(`UPDATE fixtures SET status = 'simulated', your_score = ?, opponent_score = ?, result_source = 'rocket_league' WHERE id = ?`).run(
+      outcome.yourScore,
+      outcome.opponentScore,
+      fixture.id,
+    )
+    const won = outcome.yourScore > outcome.opponentScore
+    for (const line of outcome.players) {
+      const person = starters.find((item) => item.displayName === line.name)
+      if (!person) continue
+      db.prepare(
+        'UPDATE people SET games = games + 1, wins = wins + ?, goals = goals + ?, assists = assists + ?, saves = saves + ?, shots = shots + ? WHERE id = ?',
+      ).run(won ? 1 : 0, line.goals, line.assists, line.saves, line.shots, person.id)
+    }
+    recordMatch(db, career.id, career.teamId, career.teamName, fixture.opponentTeamId, fixture.opponentName, outcome.yourScore, outcome.opponentScore)
+    settleKind(db, career, 'training', () => false)
+    settlePlayingTime(db, career)
+    recordEvent(db, {
+      careerId: career.id,
+      kind: 'rocket_league',
+      subjectId: fixture.id,
+      headline: `Rocket League ${outcome.yourScore}-${outcome.opponentScore} against ${fixture.opponentName}`,
+      body: 'Accepted from the authenticated local bridge after a Windows live handshake.',
+      createdOn: career.currentDay,
+      key: `rocket:${fixture.id}`,
+    })
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+  const saved = listFixtures(db, career.id).find((item) => item.id === fixture.id)
+  if (!saved) throw new Error('The match was not saved.')
+  return saved
 }

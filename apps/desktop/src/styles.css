@@ -71,9 +71,10 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 }
 
 .welcome img {
-  width: min(640px, 72vw);
+  width: min(720px, 78vw);
   height: auto;
   object-fit: contain;
+  filter: drop-shadow(0 24px 40px rgba(0, 0, 0, 0.45));
 }
 
 .press {
@@ -142,7 +143,7 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 .menu-card {
   position: relative;
   overflow: hidden;
-  min-height: 300px;
+  min-height: 360px;
   text-align: left;
   border: 1px solid transparent;
   background: var(--card);
@@ -200,7 +201,7 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 }
 
 .menu-card.is-selected {
-  box-shadow: inset 0 0 0 2px var(--blue);
+  box-shadow: inset 0 0 0 3px var(--blue), 0 18px 40px rgba(0, 0, 0, 0.28);
 }
 
 .league-stack {
@@ -476,7 +477,7 @@ td button { background: #d7dde6; color: #1c2430; border: 0; padding: 6px 8px; ma
 }
 
 .desk-icon {
-  width: 132px;
+  width: 148px;
   background: transparent;
   border: 0;
   display: flex;
@@ -486,7 +487,8 @@ td button { background: #d7dde6; color: #1c2430; border: 0; padding: 6px 8px; ma
   padding: 8px;
 }
 
-.desk-icon img { width: 96px; height: 96px; object-fit: contain; }
+.desk-icon img { width: 112px; height: 112px; object-fit: contain; filter: drop-shadow(0 8px 12px rgba(0, 0, 0, 0.35)); }
+.desk-icon.is-selected, .desk-icon[aria-pressed="true"] { background: rgba(62, 196, 255, 0.12); border-radius: 18px; }
 
 .desk-icon span {
   font-size: 16px;
@@ -762,7 +764,16 @@ td button { background: #d7dde6; color: #1c2430; border: 0; padding: 6px 8px; ma
 .starter-desk article { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .starter-desk strong, .starter-desk span { overflow: hidden; text-overflow: ellipsis; }
 .match-center .score-hero { display: flex; gap: 18px; align-items: baseline; margin: 8px 0 12px; }
-.match-center .score-hero strong { font-size: 64px; line-height: 0.9; color: white; }
+.match-center .score-hero strong { font-size: 72px; line-height: 0.9; color: white; text-shadow: 0 8px 18px rgba(0, 0, 0, 0.35); }
+.connection-pill {
+  display: inline-block;
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(8, 16, 28, 0.72);
+  border: 1px solid rgba(190, 214, 232, 0.35);
+  letter-spacing: 0.04em;
+}
 .match-center .starter-desk article { background: rgba(8, 16, 28, 0.72); border: 1px solid rgba(190, 214, 232, 0.28); border-radius: 16px; padding: 12px; }
 
 @media (max-width: 1100px) {

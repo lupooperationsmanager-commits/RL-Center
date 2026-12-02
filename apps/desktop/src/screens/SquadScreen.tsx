@@ -159,6 +159,7 @@ function CarPresetPanel({ career, person }: { career: Career; person: Person }) 
   const [boost, setBoost] = useState('')
   const [trail, setTrail] = useState('')
   const [goalExplosion, setGoalExplosion] = useState('')
+  const [decal, setDecal] = useState('')
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     void api()
@@ -171,13 +172,14 @@ function CarPresetPanel({ career, person }: { career: Career; person: Person }) 
         setBoost(saved.boost)
         setTrail(saved.trail)
         setGoalExplosion(saved.goalExplosion)
+        setDecal(saved.decal)
       })
       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The preset could not be read.'))
   }, [career.id, person.id])
   async function save() {
     setError(null)
     try {
-      const saved = await api().setCarPreset(career.id, person.id, { body, paint, wheels, boost, trail, goalExplosion })
+      const saved = await api().setCarPreset(career.id, person.id, { body, paint, wheels, boost, trail, goalExplosion, decal })
       setPreset(saved)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'The preset was not saved.')
@@ -190,7 +192,7 @@ function CarPresetPanel({ career, person }: { career: Career; person: Person }) 
       {preset?.provenance === 'unknown' ? <p>No verified preset is on file for this player. This save will not invent one.</p> : null}
       {preset?.provenance === 'user_selected' ? (
         <p>
-          Saved preset: {preset.body}, {preset.paint}, {preset.wheels}, {preset.boost}, {preset.trail}, {preset.goalExplosion}.
+          Saved preset: {preset.body}, {preset.paint}, {preset.decal || 'no decal'}, {preset.wheels}, {preset.boost}, {preset.trail}, {preset.goalExplosion}.
         </p>
       ) : null}
       {editable ? (
@@ -200,6 +202,7 @@ function CarPresetPanel({ career, person }: { career: Career; person: Person }) 
           <input aria-label="Wheels" value={wheels} onChange={(event) => setWheels(event.target.value)} placeholder="Wheels" />
           <input aria-label="Boost" value={boost} onChange={(event) => setBoost(event.target.value)} placeholder="Boost" />
           <input aria-label="Trail" value={trail} onChange={(event) => setTrail(event.target.value)} placeholder="Trail" />
+          <input aria-label="Decal" value={decal} onChange={(event) => setDecal(event.target.value)} placeholder="Decal" />
           <input aria-label="Goal explosion" value={goalExplosion} onChange={(event) => setGoalExplosion(event.target.value)} placeholder="Goal explosion" />
           <button type="button" onClick={() => void save()}>
             Save preset

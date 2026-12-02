@@ -1,0 +1,59 @@
+#include "SessionFile.h"
+
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+namespace {
+
+std::string jsonString(const std::string& document, const std::string& key) {
+  const std::string needle = "\"" + key + "\"";
+  const auto keyAt = document.find(needle);
+  if (keyAt == std::string::npos) return "";
+  const auto colon = document.find(':', keyAt + needle.size());
+  if (colon == std::string::npos) return "";
+  const auto open = document.find('"', colon + 1);
+  if (open == std::string::npos) return "";
+  std::string value;
+  for (size_t index = open + 1; index < document.size(); ++index) {
+    const char character = document[index];
+    if (character == '\\' && index + 1 < document.size()) {
+      value.push_back(document[++index]);
+      continue;
+    }
+    if (character == '"') break;
+    if (character == '\n' || character == '\r') continue;
+    value.push_back(character);
+  }
+  return value;
+}
+
+}  // namespace
+
+CareerSession readCareerSession() {
+  CareerSession session;
+  const char* appData = std::getenv("APPDATA");
+  if (appData == nullptr || appData[0] == '\0') {
+    session.error = "APPDATA is not set, so the RL center session file was not read.";
+    return session;
+  }
+  const std::string path = std::string(appData) + "\\bakkesmod\\rlcenter_session.json";
+  std::ifstream input(path);
+  if (!input) {
+    session.error = "The RL center session file is missing. Play Match has not armed this plugin.";
+    return session;
+  }
+  std::ostringstream buffer;
+  buffer << input.rdbuf();
+  const std::string document = buffer.str();
+  session.token = jsonString(document, "token");
+  session.fixtureId = jsonString(document, "fixtureId");
+  session.playerName = jsonString(document, "playerName");
+  if (session.token.size() < 16 || session.fixtureId.empty() || session.playerName.empty()) {
+    session.token.clear();
+    session.error = "The RL center session file is missing the fixture or player. The token was not logged.";
+    return session;
+  }
+  session.loaded = true;
+  return session;
+}

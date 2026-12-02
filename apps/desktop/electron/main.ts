@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { app, BrowserWindow, ipcMain } from 'electron'
-import { probeConnections } from '@rl-center/bridge-protocol'
+import { pluginInstallPlan, probeConnections, refusePlayUnlessReady } from '@rl-center/bridge-protocol'
 import { APP_ID, PRODUCT_NAME, sniffImage, type CreateCareerInput } from '@rl-center/domain'
 import {
   accountBalances,
@@ -566,15 +566,27 @@ app.whenReady().then(() => {
     if (!getCareer(db, id)) throw new Error('Career was not found.')
     return { accounts: accountBalances(db, id), lines: journalLines(db, id) }
   })
-  ipcMain.handle('connection:status', () =>
-    probeConnections({
+  ipcMain.handle('connection:status', () => ({
+    ...probeConnections({
       platform: process.platform,
       launcher: getSetting(db, 'launcher') ?? 'unset',
       rocketLeagueFound: false,
       bakkesModFound: false,
       pluginHandshake: 'none',
     }),
-  )
+    plugin: pluginInstallPlan(),
+  }))
+  ipcMain.handle('bridge:play', () => {
+    const status = probeConnections({
+      platform: process.platform,
+      launcher: getSetting(db, 'launcher') ?? 'unset',
+      rocketLeagueFound: false,
+      bakkesModFound: false,
+      pluginHandshake: 'none',
+    })
+    refusePlayUnlessReady(status.playReady)
+    throw new Error('The live bridge was not started. rlcenter_career.dll is not loaded.')
+  })
   ipcMain.handle('bridge:mock', (_event, id: string) => runMockBridge(db, String(id)))
   ipcMain.handle('preset:get', (_event, careerId: string, personId: string) => getCarPreset(db, String(careerId), String(personId)))
   ipcMain.handle('preset:set', (_event, careerId: string, personId: string, input: unknown) => {
