@@ -1,6 +1,9 @@
 appId: com.rlcenter.app
 productName: RL center
 copyright: RL center development beta
+# npm workspaces hoist electron to the repo root, so the desktop folder has no
+# node_modules/electron. The caret range cannot be used as a fallback.
+electronVersion: "45.5.0"
 directories:
   output: release
   buildResources: build
