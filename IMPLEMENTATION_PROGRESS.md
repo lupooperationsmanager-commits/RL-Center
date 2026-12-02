@@ -94,7 +94,7 @@ Play Match stays disabled on this Linux capture. `WINDOWS_FIRST_PLAYABLE_TEST.md
 
 ## Windows beta, 1 December 2026
 
-Development beta `0.2.0-beta.1`. `npm test` passed 38 tests. `npm run typecheck` passed. The Linux database suite finished in about 850 ms. The slowest test was 80 ms. The three tests that previously hit the 5 second Windows cap are `raises a starter rating` (80 ms here), `saves a career` (50 ms), and `does not give a coach a player rating` (30 ms). The Windows workflow now runs that file twice and uploads `windows-test-times`. The 20 second cap was not raised.
+Development beta `0.2.0-beta.1`. `npm test` passed 38 tests on Linux. `npm run typecheck` passed. The Linux database suite finished in about 850 ms. The slowest test was 80 ms. Windows run [46821752565](https://github.com/lupooperationsmanager-commits/RL-Center/actions/runs/46821752565) finished the same database file in 31.5 seconds. The slowest test was `raises a starter rating` at 4297 ms. `saves a career` was 1240 ms and `does not give a coach a player rating` was 1010 ms. Those are the three tests that previously stopped at 5 seconds. The 20 second cap was not raised. That run compiled and uploaded the protocol-1 DLL. The installer step did not run because the token-file test expected Unix mode `0600`, which Node does not report on Windows. The Windows check now reads the file's access list instead.
 
 The plugin thread retries the connection, reads a `match-arm` message without a game restart, and keeps `RLCENTER_PROTOCOL_1` in the DLL. Token files are mode `0600` on this machine and are removed when the app quits. The log redacts long hex strings.
 
