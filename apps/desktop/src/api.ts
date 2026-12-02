@@ -35,6 +35,8 @@ export type Career = {
   currentDay: string
   transferBudgetCents: number
   wageBudgetWeeklyCents: number
+  developmentSpeed?: string
+  tactic?: string
   createdAt: string
   updatedAt: string
 }
@@ -254,6 +256,17 @@ export type RlCenterApi = {
   assignEditorPlayer: (playerId: string, clubId: string | null) => Promise<EditorPlayer>
   setEditorPortrait: (playerId: string, encoded: string) => Promise<EditorPlayer>
   startEditorCareer: (clubId: string) => Promise<Career>
+  searchMarket: (careerId: string, filter: { query?: string; playstyle?: string; country?: string; minOvr?: number; maxOvr?: number }) => Promise<MarketPlayer[]>
+  signTransfer: (careerId: string, editorPlayerId: string, terms: ContractTerms) => Promise<{ status: 'rejected' | 'counter' | 'signed'; note: string; personId: string | null }>
+  setTactic: (careerId: string, tactic: string) => Promise<Career>
+  setDevelopmentSpeed: (careerId: string, speed: string) => Promise<Career>
+  runTraining: (careerId: string) => Promise<Career>
+}
+
+export type MarketPlayer = EditorPlayer & {
+  clubName: string | null
+  minimumFeeCents: number
+  askCents: number
 }
 
 export type EditorClub = {
@@ -329,6 +342,7 @@ export type TestHook = {
   finishSeason: () => Promise<void>
   openEditorDemo: () => Promise<void>
   openEditorCareer: () => Promise<void>
+  openTransferDemo: () => Promise<void>
 }
 
 declare global {

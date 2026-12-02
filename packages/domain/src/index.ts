@@ -352,6 +352,31 @@ export function canOfferContract(role: CareerRole): boolean {
   return role === 'general_manager' || role === 'gm_player'
 }
 
+export const TACTICS = ['aggressive', 'defensive', 'possession', 'mechanical', 'balanced'] as const
+export type Tactic = (typeof TACTICS)[number]
+
+export const TACTIC_LABEL: Record<Tactic, string> = {
+  aggressive: 'Aggressive',
+  defensive: 'Defensive',
+  possession: 'Possession',
+  mechanical: 'Mechanical',
+  balanced: 'Balanced',
+}
+
+export const DEVELOPMENT_SPEEDS = ['slow', 'normal', 'fast'] as const
+export type DevelopmentSpeed = (typeof DEVELOPMENT_SPEEDS)[number]
+
+export function canSetTactic(role: CareerRole): boolean {
+  return role === 'head_coach' || role === 'general_manager' || role === 'gm_player'
+}
+
+/** Wins or training sessions needed before a normal rating gain. Fast is a custom-career option. */
+export function developmentSteps(speed: string): number {
+  if (speed === 'fast') return 2
+  if (speed === 'slow') return 8
+  return 4
+}
+
 /** Monthly ask in USD cents. It is an RL center negotiation figure, not a published salary. */
 export function expectedMonthlyCents(ovr: number, potential: number): number {
   return Math.max(0, Math.round(ovr) * 15_000 + Math.round(potential) * 5_000)
