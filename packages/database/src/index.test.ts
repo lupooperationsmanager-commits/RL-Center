@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { STARTING_TEAM_CASH_CENTS, STARTING_TRANSFER_BUDGET_CENTS } from '@rl-center/domain'
-import { addDays, expectedMonthlyCents } from '@rl-center/domain'
+import { addDays, addMonths, developmentGain, expectedMonthlyCents } from '@rl-center/domain'
 import {
   accountBalances,
   advanceCareerDay,
@@ -15,6 +15,10 @@ import {
   createEditorPlayer,
   deleteCareer,
   developStarters,
+  listCareerEvents,
+  listConversations,
+  listPersonHistory,
+  replyToChat,
   runTraining,
   searchMarket,
   setDevelopmentSpeed,
@@ -26,6 +30,7 @@ import {
   hireStaff,
   journalLines,
   ledgerBalances,
+  listBoardDecisions,
   listCareers,
   listEditorClubs,
   listEditorPlayers,
@@ -428,13 +433,14 @@ describe('careers and ledger', () => {
     if (!starter) throw new Error('missing starter')
     const lowered = setPersonOvr(db, career.id, starter.id, 60)
     expect(lowered.potential).toBeGreaterThan(60)
+    const gain = developmentGain(listPeople(db, career.id).find((person) => person.id === starter.id)?.traitConsistency ?? 50)
     developStarters(db, career.id)
     expect(listPeople(db, career.id).find((person) => person.id === starter.id)?.ovr).toBe(60)
-    for (let step = 0; step < 3; step += 1) developStarters(db, career.id)
+    expect(listPeople(db, career.id).find((person) => person.id === starter.id)?.developmentPoints).toBe(gain)
+    for (let step = 1; step < Math.ceil(4 / gain); step += 1) developStarters(db, career.id)
     expect(listPeople(db, career.id).find((person) => person.id === starter.id)?.ovr).toBe(61)
     setDevelopmentSpeed(db, career.id, 'fast')
-    developStarters(db, career.id)
-    developStarters(db, career.id)
+    for (let step = 0; step < Math.ceil(2 / gain); step += 1) developStarters(db, career.id)
     expect(listPeople(db, career.id).find((person) => person.id === starter.id)?.ovr).toBe(62)
   })
 
@@ -614,7 +620,7 @@ describe('careers and ledger', () => {
     )
     expect(setTactic(db, coachCareer.id, 'defensive').tactic).toBe('defensive')
     runTraining(db, coachCareer.id)
-    expect(listPeople(db, coachCareer.id).filter((person) => person.starterSlot !== null).every((person) => person.developmentPoints === 1)).toBe(true)
+    expect(listPeople(db, coachCareer.id).filter((person) => person.starterSlot !== null).every((person) => person.developmentPoints >= 1 && person.developmentPoints <= 2)).toBe(true)
     expect(() => runTraining(db, coachCareer.id)).toThrow(/already ran/)
     expect(() => signTransfer(db, coachCareer.id, 'missing', {
       months: 6,
@@ -660,6 +666,20 @@ describe('careers and ledger', () => {
     expect(person?.starterSlot).not.toBeNull()
     expect(accountBalances(db, career.id).find((row) => row.personId === person?.id)?.balanceCents).toBe(ask + 2_500_000)
     expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe((before ?? 0) - ask - 2_500_000)
+    const salaries = listPayments(db, career.id).filter((payment) => payment.personId === person?.id && payment.kind === 'salary')
+    expect(salaries).toHaveLength(6)
+    expect(salaries[0]?.dueOn).toBe(career.currentDay)
+    expect(salaries[0]?.status).toBe('completed')
+    expect(salaries.slice(1).every((payment) => payment.status === 'scheduled' && payment.dueOn === addMonths(career.currentDay, salaries.indexOf(payment)))).toBe(true)
+    const bonus = listPayments(db, career.id).find((payment) => payment.personId === person?.id && payment.kind === 'signing_bonus')
+    expect(bonus?.dueOn).toBe(career.currentDay)
+    expect(bonus?.status).toBe('completed')
+    const cashAfter = accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents
+    settleDue(db, career.id)
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe(cashAfter)
+    expect(listPersonHistory(db, career.id, person?.id ?? '').some((row) => row.kind === 'signed' && row.detail.includes(career.currentDay))).toBe(true)
+    expect(listCareerEvents(db, career.id).filter((event) => event.kind === 'transfer')).toHaveLength(1)
+    expect(listCareerEvents(db, career.id).filter((event) => event.kind === 'transfer')).toHaveLength(1)
     expect(() =>
       signTransfer(db, career.id, sable.id, {
         months: 6,
@@ -673,6 +693,109 @@ describe('careers and ledger', () => {
     expect(ledgerBalances(db).debitCents).toBe(ledgerBalances(db).creditCents)
     const again = openDatabase(file)
     expect(listPeople(again, career.id).some((item) => item.displayName === 'Sable')).toBe(true)
+  })
+
+  it('keeps a transfer fee off the player account and leaves the second half scheduled', () => {
+    const db = tempDb()
+    const career = createCareer(db, { ...input, role: 'general_manager', startingRating: null }, team)
+    const seller = createEditorClub(db, {
+      name: 'Vendors',
+      abbreviation: 'VND',
+      region: 'EU',
+      league: 'RLCS',
+      sheet: '2027 RLCS Kickoff',
+      cashCents: 100_000_000,
+      worthCents: 100_000_000,
+    })
+    const quill = createEditorPlayer(db, {
+      clubId: seller.id,
+      displayName: 'Quill',
+      country: 'France',
+      ovr: 70,
+      potential: 80,
+      playstyle: 'support',
+      availability: 'active',
+    })
+    const ask = expectedMonthlyCents(70, 80)
+    const fee = 70 * 20_000
+    const before = accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents ?? 0
+    const signed = signTransfer(db, career.id, quill.id, {
+      months: 3,
+      monthlySalaryCents: ask,
+      signingBonusCents: 0,
+      transferFeeCents: fee,
+      performanceBonusCents: 0,
+      championshipBonusCents: 0,
+    })
+    expect(signed.status).toBe('signed')
+    const person = listPeople(db, career.id).find((item) => item.displayName === 'Quill')
+    const firstHalf = Math.ceil(fee / 2)
+    expect(accountBalances(db, career.id).find((row) => row.personId === person?.id)?.balanceCents).toBe(ask)
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'transfer_expense')?.balanceCents).toBe(firstHalf)
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe(before - ask - firstHalf)
+    const installments = listPayments(db, career.id).filter((payment) => payment.personId === person?.id && payment.kind === 'transfer_installment')
+    expect(installments.map((payment) => payment.status)).toEqual(['completed', 'scheduled'])
+    expect(installments[1]?.dueOn).toBe(addDays(career.currentDay, 35))
+    settleDue(db, career.id)
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe(before - ask - firstHalf)
+  })
+
+  it('saves a playing-time reply, raises morale, and records a coach and board reaction', () => {
+    const db = tempDb()
+    const career = createCareer(db, { ...input, role: 'general_manager', startingRating: null }, team, '2026-12-01T00:00:00.000Z', [
+      { team: 'Team Vitality', teamId: 'rlcs:team-vitality' },
+    ])
+    const playerCareer = createCareer(db, input, team)
+    const first = listConversations(db, career.id)
+    expect(first).toHaveLength(1)
+    expect(first[0]?.messages[0]?.body).toMatch(/start the next match/)
+    expect(listConversations(db, career.id)).toHaveLength(1)
+    expect(listCareerEvents(db, career.id).filter((event) => event.headline.includes('asked to start'))).toHaveLength(1)
+    const speaker = listPeople(db, career.id).find((person) => person.id === first[0]?.personId)
+    expect(speaker?.displayName).toBe('zen')
+    expect(speaker?.morale).toBe(70)
+    const cash = accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents
+    const saved = replyToChat(db, career.id, first[0]?.id ?? '', 'promise_start')
+    expect(saved.status).toBe('resolved')
+    expect(saved.messages.some((message) => message.body === 'You start the next match.')).toBe(true)
+    expect(saved.messages.some((message) => message.senderKind === 'coach' && message.body.includes('saved the promise'))).toBe(true)
+    const after = listPeople(db, career.id).find((person) => person.id === speaker?.id)
+    expect(after?.morale).toBe(78)
+    expect(after?.relationshipManagement).toBe(66)
+    expect(after?.starterSlot).not.toBeNull()
+    expect(getCareer(db, career.id)?.boardConfidence).toBe(70)
+    expect(listBoardDecisions(db, career.id).some((decision) => decision.kind === 'playing_time' && decision.amountCents === 0 && decision.note.includes('playing-time promise'))).toBe(true)
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe(cash)
+    expect(() => replyToChat(db, career.id, first[0]?.id ?? '', 'promise_start')).toThrow(/already saved/)
+    const playerThread = listConversations(db, playerCareer.id)[0]
+    expect(() => replyToChat(db, playerCareer.id, playerThread?.id ?? '', 'promise_start')).toThrow(/cannot set the lineup/)
+    expect(listCareerEvents(db, career.id).filter((event) => event.headline.includes('asked to start'))).toHaveLength(1)
+    const sable = createEditorPlayer(db, {
+      clubId: null,
+      displayName: 'Sable',
+      country: 'France',
+      ovr: 80,
+      potential: 88,
+      playstyle: 'playmaker',
+      availability: 'free_agent',
+    })
+    signTransfer(db, career.id, sable.id, {
+      months: 6,
+      monthlySalaryCents: expectedMonthlyCents(80, 88),
+      signingBonusCents: 0,
+      transferFeeCents: 0,
+      performanceBonusCents: 0,
+      championshipBonusCents: 0,
+    })
+    expect(listPeople(db, career.id).find((person) => person.displayName === 'zen')?.starterSlot).toBeNull()
+    simulateNextFixture(db, career.id)
+    const benched = listPeople(db, career.id).find((person) => person.displayName === 'zen')
+    expect(benched?.morale).toBe(68)
+    expect(benched?.relationshipManagement).toBe(58)
+    expect(getCareer(db, career.id)?.boardConfidence).toBe(66)
+    expect(listCareerEvents(db, career.id).some((event) => event.headline.includes('was left out'))).toBe(true)
+    simulateNextFixture(db, career.id)
+    expect(listPeople(db, career.id).find((person) => person.displayName === 'zen')?.morale).toBe(68)
   })
 
   it('stores the launcher setting', () => {

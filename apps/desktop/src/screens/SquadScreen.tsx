@@ -14,12 +14,16 @@ import {
   canUploadPortrait,
   formatMoney,
   isPlayerRole,
+  PERSONALITY_KEYS,
+  PERSONALITY_LABEL,
+  SIMULATION_TRAIT_LABEL,
+  moraleAdjustedChemistry,
   pairChemistry,
   teamChemistry,
   type AttributeKey,
   type PlayStyle,
 } from '@rl-center/domain'
-import type { Career, ContractRecord, ContractTerms, Fixture, MarketPlayer, Person } from '../api'
+import type { Career, ContractRecord, ContractTerms, Fixture, MarketPlayer, Person, PersonHistoryRecord } from '../api'
 import { api } from '../api'
 import { crlMarkUrl, rlcsMarkUrl } from '../branding'
 
@@ -137,6 +141,15 @@ function testId(name: string): string {
   return `player-${name.toLowerCase().replace(/[^a-z0-9]+/g, '')}`
 }
 
+function traitValue(person: Person, key: (typeof PERSONALITY_KEYS)[number]): number {
+  if (key === 'ambition') return person.ambition ?? 50
+  if (key === 'loyalty') return person.loyalty ?? 50
+  if (key === 'professionalism') return person.professionalism ?? 50
+  if (key === 'confidence') return person.confidence ?? 50
+  if (key === 'adaptability') return person.adaptability ?? 50
+  return person.traitConsistency ?? 50
+}
+
 function provenance(person: Person): string {
   if (person.ratingProvenance === 'user_selected') return 'Chosen at career start. Not an official Rocket League rating.'
   if (person.ratingProvenance === 'user_edited') return 'Edited in RL center. Not an official Rocket League rating.'
@@ -163,7 +176,10 @@ export function SquadApp({
   const [tactic, setTactic] = useState(career.tactic ?? 'balanced')
   const [speed, setSpeed] = useState(career.developmentSpeed ?? 'normal')
   const starters = [0, 1, 2].map((slot) => people.find((person) => person.starterSlot === slot) ?? null)
-  const chemistry = teamChemistry(starters.flatMap((person) => (person ? [styleOf(person)] : [])))
+  const chemistry = moraleAdjustedChemistry(
+    teamChemistry(starters.flatMap((person) => (person ? [styleOf(person)] : []))),
+    starters.flatMap((person) => (person ? [person.morale ?? 70] : [])),
+  )
   const bench = people.filter((person) => person.starterSlot === null)
   const roster = useMemo(() => {
     const needle = query.trim().toLowerCase()
@@ -370,6 +386,7 @@ export function PlayerProfile({
   const [compareId, setCompareId] = useState('')
   const [ovr, setOvr] = useState(String(person.ovr))
   const [error, setError] = useState<string | null>(null)
+  const [history, setHistory] = useState<PersonHistoryRecord[]>([])
   const style = styleOf(person)
   const others = people.filter((item) => item.id !== person.id)
   const compare = people.find((item) => item.id === compareId) ?? null
@@ -378,6 +395,10 @@ export function PlayerProfile({
       .listContracts(career.id)
       .then((rows) => setContracts(rows.filter((item) => item.personId === person.id)))
       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Contracts could not be read.'))
+    void api()
+      .listPersonHistory(career.id, person.id)
+      .then(setHistory)
+      .catch(() => setHistory([]))
   }, [career.id, person.id, person.ovr])
 
   const canRate = canEditPersonRating(career.role, person.kind === 'created')
@@ -433,12 +454,30 @@ export function PlayerProfile({
             {person.kind === 'created' ? 'Created player' : person.ratingProvenance === 'user_selected' ? 'Career editor' : 'Imported roster'} · {PLAYSTYLE_LABEL[style]} ·{' '}
             {person.starterSlot === null ? 'Unassigned' : `Starter ${person.starterSlot + 1}`}
           </p>
-          <p className="ovr-line">
-            <strong>{person.ovr}</strong>
-            <span>RL center OVR</span>
-            <strong>{person.potential}</strong>
-            <span>Potential</span>
-          </p>
+          <div className="rating-hero">
+            <div className="ovr-badge">
+              <strong>{person.ovr}</strong>
+              <span>OVR</span>
+            </div>
+            <div className="ovr-badge is-potential">
+              <strong>{person.potential}</strong>
+              <span>POT</span>
+            </div>
+            <div>
+              <p>Morale {person.morale ?? 70}</p>
+              <div className="bar"><span style={{ width: `${person.morale ?? 70}%` }} /></div>
+              <p>Relationship with management {person.relationshipManagement ?? 60}</p>
+              <div className="bar"><span style={{ width: `${person.relationshipManagement ?? 60}%` }} /></div>
+            </div>
+          </div>
+          <div className="trait-pills">
+            {PERSONALITY_KEYS.map((key) => (
+              <span key={key}>
+                {PERSONALITY_LABEL[key]} {traitValue(person, key)}
+              </span>
+            ))}
+          </div>
+          <p className="money-note">{SIMULATION_TRAIT_LABEL}</p>
           <p className="money-note">{provenance(person)}</p>
           <p className="money-note">{person.country ?? 'Nationality is not in the source snapshot.'} Age is not in the source snapshot.</p>
         </div>
@@ -468,6 +507,18 @@ export function PlayerProfile({
             <p>
               Games {person.games} · Goals {person.goals} · Assists {person.assists} · Saves {person.saves} · Shots {person.shots}
             </p>
+            {history.length > 0 ? (
+              <div>
+                <h3>Team history in this save</h3>
+                {history.map((item) => (
+                  <p key={item.id}>
+                    {item.recordedOn} · {item.detail}
+                  </p>
+                ))}
+              </div>
+            ) : (
+              <p className="money-note">No club move is saved for this player inside the career.</p>
+            )}
             <p className="money-note">
               {person.kind === 'created'
                 ? `${person.displayName} was created for this career and was not written over an imported roster slot.`

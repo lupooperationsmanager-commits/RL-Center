@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ROLE_LABEL, canSpendClubMoney, formatMoney } from '@rl-center/domain'
-import type { BoardDecision, Career, Finance, Fixture, Notice, PaymentRecord, Person, SeasonRecord, StandingHistoryRecord, StandingRecord, TrophyRecord } from '../api'
+import { ROLE_LABEL, SIMULATION_TRAIT_LABEL, canEditLineup, canSpendClubMoney, formatMoney } from '@rl-center/domain'
+import type { BoardDecision, Career, CareerEvent, Conversation, Finance, Fixture, Notice, PaymentRecord, Person, SeasonRecord, StandingHistoryRecord, StandingRecord, TrophyRecord } from '../api'
 import { api } from '../api'
 import { DESKTOP_APPS, crlMarkUrl, rlcsMarkUrl, wallpaperUrl, type DesktopAppId } from '../branding'
 import { formatCareerDay } from '../format'
@@ -29,13 +29,15 @@ export function DesktopScreen({
   const [trophies, setTrophies] = useState<TrophyRecord[]>([])
   const [history, setHistory] = useState<StandingHistoryRecord[]>([])
   const [decisions, setDecisions] = useState<BoardDecision[]>([])
+  const [threads, setThreads] = useState<Conversation[]>([])
+  const [events, setEvents] = useState<CareerEvent[]>([])
   const [profileId, setProfileId] = useState<string | null>(null)
   const [appId, setAppId] = useState<DesktopAppId | null>(initialApp)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   async function reload() {
-    const [nextCareer, nextFinance, nextPeople, nextFixtures, nextNotices, nextPayments, nextStandings, nextSeasons, nextTrophies, nextHistory, nextDecisions] = await Promise.all([
+    const [nextCareer, nextFinance, nextPeople, nextFixtures, nextNotices, nextPayments, nextStandings, nextSeasons, nextTrophies, nextHistory, nextDecisions, nextThreads, nextEvents] = await Promise.all([
       api().getCareer(careerId),
       api().getFinance(careerId),
       api().listPeople(careerId),
@@ -47,6 +49,8 @@ export function DesktopScreen({
       api().listTrophies(careerId),
       api().listHistory(careerId),
       api().listDecisions(careerId),
+      api().listConversations(careerId),
+      api().listEvents(careerId),
     ])
     setCareer(nextCareer)
     setFinance(nextFinance)
@@ -59,6 +63,8 @@ export function DesktopScreen({
     setTrophies(nextTrophies)
     setHistory(nextHistory)
     setDecisions(nextDecisions)
+    setThreads(nextThreads)
+    setEvents(nextEvents)
   }
 
   useEffect(() => {
@@ -196,8 +202,18 @@ export function DesktopScreen({
           {appId === 'squad' && !profile ? (
             <SquadApp career={career} people={people} fixture={nextFixture} onOpen={setProfileId} onChanged={() => void reload()} />
           ) : null}
-          {appId === 'news' ? <NewsApp notices={notices} trophies={trophies} /> : null}
-          {appId === 'chats' ? <ChatsApp notices={notices} people={people} /> : null}
+          {appId === 'news' ? <NewsApp events={events} people={people} onOpen={(personId) => { setProfileId(personId); setAppId('squad') }} /> : null}
+          {appId === 'chats' ? (
+            <ChatsApp
+              career={career}
+              threads={threads}
+              people={people}
+              onReply={async (conversationId, choice) => {
+                await api().replyToChat(career.id, conversationId, choice)
+                await reload()
+              }}
+            />
+          ) : null}
           {appId === 'board' ? (
             <BoardApp
               career={career}
@@ -216,6 +232,22 @@ export function DesktopScreen({
       {career && !appId ? (
         <div className="desk-widgets">
           <section>
+            <h2>Starting three</h2>
+            <div className="starter-desk">
+              {people
+                .filter((person) => person.starterSlot !== null && person.kind !== 'staff')
+                .sort((left, right) => (left.starterSlot ?? 0) - (right.starterSlot ?? 0))
+                .map((person) => (
+                  <article key={person.id}>
+                    <Portrait name={person.displayName} src={person.portraitDataUrl} size={56} />
+                    <strong>{person.displayName}</strong>
+                    <span>OVR {person.ovr}</span>
+                    <span>Morale {person.morale ?? 70}</span>
+                  </article>
+                ))}
+            </div>
+          </section>
+          <section>
             <h2>Next match</h2>
             {nextFixture ? (
               <p>
@@ -229,6 +261,13 @@ export function DesktopScreen({
           <section>
             <h2>Inbox</h2>
             <p>{notices[0]?.body ?? 'No messages.'}</p>
+          </section>
+          <section>
+            <h2>Board confidence</h2>
+            <p>{career.boardConfidence ?? 70}</p>
+            <div className="confidence-meter" aria-hidden="true">
+              <span style={{ width: `${career.boardConfidence ?? 70}%` }} />
+            </div>
           </section>
           <section>
             <h2>Objective</h2>
@@ -349,7 +388,7 @@ function HomeApp({
         <button type="button" className="ghost" onClick={onAdvance} style={{ marginTop: 16 }}>
           Advance one day
         </button>
-        <p className="money-note">Advancing the day posts each due salary, bonus, and installment once. A future payment stays scheduled.</p>
+        <p className="money-note">The first monthly salary is due on the contract start date. Later months stay scheduled until that date. Advancing the day posts each due item once.</p>
       </section>
       <section className="panel">
         <h2>{career.teamName}</h2>
@@ -414,43 +453,98 @@ function HomeApp({
   )
 }
 
-function NewsApp({ notices, trophies }: { notices: Notice[]; trophies: TrophyRecord[] }) {
+function NewsApp({ events, people, onOpen }: { events: CareerEvent[]; people: Person[]; onOpen: (personId: string) => void }) {
   return (
     <section className="panel">
       <h2>Twitter / News Feed</h2>
-      {trophies.map((trophy) => (
-        <article key={trophy.id} className="roster-person">
-          <span>Simulated championship: {trophy.teamName} won {trophy.competition}.</span>
-          <span>In-career simulation</span>
-        </article>
-      ))}
-      {notices.length === 0 && trophies.length === 0 ? <p>No posts.</p> : null}
-      {notices.map((item) => (
-        <article key={item.id} className="roster-person">
-          <span>{item.body}</span>
-          <span>In-career simulation</span>
-        </article>
-      ))}
-      <p className="money-note">There is no live social connection. Simulated posts stay labeled and separate from sourced news.</p>
+      {events.length === 0 ? <p>No simulated stories are saved yet.</p> : null}
+      {events.map((event) => {
+        const person = people.find((item) => item.id === event.subjectId) ?? null
+        return (
+          <article key={event.id} className="news-card">
+            <Portrait name={person?.displayName ?? 'RL'} src={person?.portraitDataUrl ?? null} size={48} />
+            <div>
+              <strong>{event.headline}</strong>
+              <p>{event.body}</p>
+              <small>Simulated career story · {event.createdOn}</small>
+            </div>
+            {person ? (
+              <button type="button" onClick={() => onOpen(person.id)}>
+                Open {person.displayName}
+              </button>
+            ) : null}
+          </article>
+        )
+      })}
+      <p className="money-note">There is no live social connection. Each story is saved once and linked to a career event.</p>
     </section>
   )
 }
 
-function ChatsApp({ notices, people }: { notices: Notice[]; people: Person[] }) {
-  const speaker = people.find((person) => person.starterSlot === 0) ?? people[0]
-  const latest = notices.find((item) => item.kind === 'in_universe_generated')
+function ChatsApp({
+  career,
+  threads,
+  people,
+  onReply,
+}: {
+  career: Career
+  threads: Conversation[]
+  people: Person[]
+  onReply: (conversationId: string, choice: string) => Promise<void>
+}) {
+  const thread = threads[0] ?? null
+  const speaker = people.find((person) => person.id === thread?.personId) ?? null
+  const [error, setError] = useState<string | null>(null)
+  const allowed = canEditLineup(career.role)
+  async function choose(choice: string) {
+    if (!thread) return
+    setError(null)
+    try {
+      await onReply(thread.id, choice)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The reply was not saved.')
+    }
+  }
   return (
     <section className="panel">
       <h2>Team Chats</h2>
-      {speaker && latest ? (
-        <article className="roster-person">
-          <span>{speaker.displayName}</span>
-          <span>Simulated reaction: {latest.body}</span>
-        </article>
+      {speaker ? (
+        <p>
+          {speaker.displayName} · Morale {speaker.morale ?? 70} · Relationship with management {speaker.relationshipManagement ?? 60}
+        </p>
       ) : (
-        <p>The locker room is quiet. A contract, result, or championship will show up here as a simulated message.</p>
+        <p>No player message is saved yet.</p>
       )}
-      <p className="money-note">The CEO is an AI character and cannot be signed in as a person. Chat lines are generated inside this career.</p>
+      <div className="chat-thread">
+        {thread?.messages.map((message) => (
+          <article key={message.id} className="chat-bubble">
+            <Portrait name={message.senderName} src={message.senderKind === 'player' ? speaker?.portraitDataUrl ?? null : null} size={48} />
+            <div>
+              <strong>{message.senderName}</strong>
+              <small>
+                {message.senderKind === 'player' ? 'Player' : message.senderKind === 'coach' ? 'Head coach' : 'You'} · {message.createdOn}
+              </small>
+              <p>{message.body}</p>
+            </div>
+          </article>
+        ))}
+      </div>
+      {thread?.status === 'open' && allowed ? (
+        <div className="slot-row">
+          <button type="button" data-testid="chat-promise" onClick={() => void choose('promise_start')}>
+            You start the next match
+          </button>
+          <button type="button" data-testid="chat-bench" onClick={() => void choose('bench_this_week')}>
+            You'll stay on the bench this week
+          </button>
+          <button type="button" data-testid="chat-later" onClick={() => void choose('decide_later')}>
+            We'll decide closer to the match
+          </button>
+        </div>
+      ) : null}
+      {thread?.status === 'open' && !allowed ? <p className="money-note">This role can read the chat and cannot set the lineup.</p> : null}
+      {error ? <p className="error">{error}</p> : null}
+      <p className="money-note">{SIMULATION_TRAIT_LABEL} The CEO stays AI-controlled and is not a chat contact.</p>
     </section>
   )
 }
@@ -482,6 +576,10 @@ function BoardApp({
     <section className="panel">
       <h2>Board of Executives</h2>
       <p>CEO: AI only. No human can take this seat.</p>
+      <p>Ownership confidence {career.boardConfidence ?? 70}</p>
+      <div className="confidence-meter" aria-hidden="true">
+        <span style={{ width: `${career.boardConfidence ?? 70}%` }} />
+      </div>
       <p>Team cash {formatMoney(teamCash)}</p>
       <p>Approved transfer budget {formatMoney(career.transferBudgetCents)}</p>
       <p>Weekly wage budget {formatMoney(career.wageBudgetWeeklyCents)}</p>
