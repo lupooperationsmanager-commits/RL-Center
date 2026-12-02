@@ -11,6 +11,7 @@ export function SetupScreen({
   const [launcher, setLauncher] = useState('unset')
   const [probes, setProbes] = useState<Array<{ name: string; status: string; detail: string }>>([])
   const [plugin, setPlugin] = useState<{ built: boolean; copiesFiles: boolean; destination: string; detail: string } | null>(null)
+  const [bridge, setBridge] = useState<{ listening: boolean; authenticated: boolean; port: number; lastError: string | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -23,6 +24,7 @@ export function SetupScreen({
       .then((status) => {
         setProbes(status.probes)
         setPlugin(status.plugin)
+        setBridge(status.bridge)
       })
       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The connection check failed.'))
   }, [])
@@ -68,11 +70,27 @@ export function SetupScreen({
           </section>
           <section className="panel">
             <h2>Connections</h2>
+            <p>
+              {bridge?.listening
+                ? `Local bridge listening on 127.0.0.1:${bridge.port}.`
+                : 'Local bridge is not listening.'}{' '}
+              {bridge?.authenticated ? 'Plugin authenticated.' : 'Plugin not authenticated.'}
+            </p>
+            {bridge?.lastError ? <p className="error">{bridge.lastError}</p> : null}
             {plugin ? (
               <p className="money-note">
                 Plugin install: {plugin.detail} Destination {plugin.destination}. Files copied: {plugin.copiesFiles ? 'yes' : 'no'}.
               </p>
             ) : null}
+            <button
+              type="button"
+              onClick={() => {
+                setError(null)
+                void api().repairPlugin().catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Repair did not run.'))
+              }}
+            >
+              Install or repair plugin
+            </button>
             {probes.map((probe) => (
               <div className="roster-person" key={probe.name}>
                 <span>{probe.name} · {probe.status}</span>

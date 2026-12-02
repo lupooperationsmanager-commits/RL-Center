@@ -59,7 +59,7 @@ import {
   setPortraitPath,
   setSetting,
   setStarter,
-  settleLiveResult,
+  acceptPluginEvent,
   settleDue,
   simulateNextFixture,
   type RosterTeam,
@@ -865,7 +865,7 @@ describe('careers and ledger', () => {
     expect(listPeople(again, career.id).find((person) => person.displayName === 'Lupo')?.goals).toBe(1)
   })
 
-  it('keeps a failed live handshake from writing a Rocket League result', () => {
+  it('does not save a socket result as Rocket League without the installed DLL', () => {
     const file = tempFile()
     const db = openDatabase(file)
     const career = createCareer(db, input, team, '2026-12-01T00:00:00.000Z', [
@@ -880,22 +880,31 @@ describe('careers and ledger', () => {
       { name: 'zen', goals: 1, assists: 0, saves: 0, shots: 2 },
     ]
     const script = mockMatchScript({ token, fixtureId: fixture.id, yourScore: 3, opponentScore: 1, players, nonce: 'live' })
-    expect(() => settleLiveResult(db, career.id, script, token, { platform: 'linux', pluginHandshake: 'none' })).toThrow(/was not filed/)
+    const wrongNames = mockMatchScript({
+      token,
+      fixtureId: fixture.id,
+      yourScore: 3,
+      opponentScore: 1,
+      players: players.map((player, index) => ({ ...player, name: index === 0 ? 'Nobody' : player.name })),
+      nonce: 'names',
+    })
+    expect(() => acceptPluginEvent(db, career.id, wrongNames, token)).toThrow(/not in the saved lineup/)
+    expect(() => acceptPluginEvent(db, career.id, script, token)).toThrow(/was not filed/)
     expect(listFixtures(db, career.id).find((item) => item.id === fixture.id)?.yourScore).toBeNull()
-    const cancelled = settleLiveResult(db, career.id, mockCancelScript(token, fixture.id, 'stop'), token, { platform: 'linux', pluginHandshake: 'none' })
+    expect(listFixtures(db, career.id).find((item) => item.id === fixture.id)?.resultSource ?? null).toBeNull()
+    const cancelled = acceptPluginEvent(db, career.id, mockCancelScript(token, fixture.id, 'stop'), token)
     expect(cancelled.status).toBe('scheduled')
     expect(cancelled.yourScore).toBeNull()
-    const played = settleLiveResult(db, career.id, script, token, { platform: 'win32', pluginHandshake: 'live' })
-    expect(played.resultSource).toBe('rocket_league')
-    expect(played.yourScore).toBe(3)
-    expect(listPeople(db, career.id).find((person) => person.displayName === 'zen')?.goals).toBe(1)
-    expect(() => settleLiveResult(db, career.id, script, token, { platform: 'win32', pluginHandshake: 'live' })).toThrow(/No scheduled match/)
     const again = openDatabase(file)
-    expect(listFixtures(again, career.id).find((item) => item.id === fixture.id)?.resultSource).toBe('rocket_league')
+    expect(listFixtures(again, career.id).find((item) => item.id === fixture.id)?.status).toBe('scheduled')
     const manager = createCareer(db, { ...input, name: 'Coach desk', role: 'head_coach', startingRating: null }, team, '2026-12-01T00:00:00.000Z', [
       { team: 'Team Vitality', teamId: 'rlcs:team-vitality' },
     ])
-    expect(() => settleLiveResult(db, manager.id, script, token, { platform: 'win32', pluginHandshake: 'live' })).toThrow(/cannot file a played match/)
+    expect(() => acceptPluginEvent(db, manager.id, script, token)).toThrow(/cannot file a played match/)
+    const generalManager = createCareer(db, { ...input, name: 'Front office', role: 'general_manager', startingRating: null }, team, '2026-12-01T00:00:00.000Z', [
+      { team: 'Team Vitality', teamId: 'rlcs:team-vitality' },
+    ])
+    expect(() => acceptPluginEvent(db, generalManager.id, script, token)).toThrow(/cannot file a played match/)
   })
 
   it('stores the launcher setting', () => {

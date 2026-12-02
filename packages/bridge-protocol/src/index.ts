@@ -26,7 +26,7 @@ export type BridgeOutcome =
 
 export type ConnectionProbe = {
   name: string
-  status: 'missing' | 'not_checked' | 'mock'
+  status: 'missing' | 'not_checked' | 'mock' | 'found' | 'running' | 'not_running' | 'installed' | 'authenticated' | 'unloaded' | 'listening' | 'stopped' | 'unsigned'
   detail: string
 }
 
@@ -159,37 +159,64 @@ export function probeConnections(input: {
   platform: string
   launcher: string
   rocketLeagueFound: boolean
+  rocketLeagueRunning: boolean
   bakkesModFound: boolean
-  pluginHandshake: 'none' | 'mock' | 'live'
+  pluginDllFound: boolean
+  bridgeListening: boolean
+  pluginAuthenticated: boolean
 }): { probes: ConnectionProbe[]; playReady: boolean } {
   const windows = input.platform === 'win32'
-  const playReady = windows && (input.launcher === 'steam' || input.launcher === 'epic') && input.rocketLeagueFound && input.bakkesModFound && input.pluginHandshake === 'live'
+  const playReady =
+    windows &&
+    (input.launcher === 'steam' || input.launcher === 'epic') &&
+    input.rocketLeagueFound &&
+    input.rocketLeagueRunning &&
+    input.bakkesModFound &&
+    input.pluginDllFound &&
+    input.bridgeListening &&
+    input.pluginAuthenticated
   return {
     playReady,
     probes: [
       {
-        name: 'Rocket League',
-        status: windows ? (input.rocketLeagueFound ? 'not_checked' : 'missing') : 'not_checked',
+        name: 'Rocket League executable',
+        status: input.rocketLeagueFound ? 'found' : windows ? 'missing' : 'not_checked',
         detail: windows
           ? input.rocketLeagueFound
-            ? 'A path was supplied. Launch has not been verified from this process.'
+            ? 'An executable path was found. Launch has not been verified from this process.'
             : 'No Rocket League executable was confirmed.'
-          : 'This session is not Windows. Rocket League was not launched or verified.',
+          : 'This process is not Windows. Rocket League was not searched or launched.',
+      },
+      {
+        name: 'Rocket League process',
+        status: input.rocketLeagueRunning ? 'running' : 'not_running',
+        detail: input.rocketLeagueRunning ? 'A Rocket League process was reported by this machine.' : 'Rocket League is not running in this session.',
       },
       {
         name: 'BakkesMod',
-        status: windows && input.bakkesModFound ? 'not_checked' : windows ? 'missing' : 'not_checked',
-        detail: windows && input.bakkesModFound ? 'BakkesMod was found. The plugin handshake is separate.' : 'BakkesMod was not confirmed.',
+        status: input.bakkesModFound ? 'found' : windows ? 'missing' : 'not_checked',
+        detail: input.bakkesModFound ? 'BakkesMod was found. The plugin handshake is separate.' : 'BakkesMod was not confirmed.',
       },
       {
-        name: 'RL center plugin',
-        status: input.pluginHandshake === 'mock' ? 'mock' : 'not_checked',
-        detail:
-          input.pluginHandshake === 'live'
-            ? 'A live handshake was reported by the caller. This repository build has not demonstrated that handshake.'
-            : input.pluginHandshake === 'mock'
-              ? 'Mock bridge only. rlcenter_career.dll is not loaded and port 27401 is not open.'
-              : 'The C++ source is in native/rlcenter_career. rlcenter_career.dll was not compiled, and port 27401 is not open in the app.',
+        name: 'Career DLL',
+        status: input.pluginDllFound ? 'installed' : 'missing',
+        detail: input.pluginDllFound
+          ? 'rlcenter_career.dll is in the BakkesMod plugins folder. It has not been proven inside a match.'
+          : 'rlcenter_career.dll is not installed. The C++ source is in native/rlcenter_career and this machine has not produced the DLL.',
+      },
+      {
+        name: 'Plugin authenticated',
+        status: input.pluginAuthenticated ? 'authenticated' : 'unloaded',
+        detail: input.pluginAuthenticated
+          ? 'The armed session received hello on the loopback bridge.'
+          : 'No plugin has authenticated. A renderer flag cannot mark a match genuine.',
+      },
+      {
+        name: 'Local bridge',
+        status: input.bridgeListening ? 'listening' : 'stopped',
+        detail: input.bridgeListening
+          ? 'Electron is listening on 127.0.0.1:27401.'
+          : 'The local bridge is not listening.',
       },
       {
         name: 'RLBot',
@@ -200,6 +227,11 @@ export function probeConnections(input: {
         name: 'Replay folder',
         status: 'not_checked',
         detail: 'No replay directory has been scanned.',
+      },
+      {
+        name: 'Windows installer',
+        status: 'unsigned',
+        detail: 'installer/rl-center.nsi has not been compiled. A compiled installer is not a gameplay test.',
       },
       {
         name: 'LAN',
@@ -225,10 +257,6 @@ export function sessionPhase(messages: BridgeMessage[], expectedToken: string, l
     return { phase: 'authenticated', detail: 'The token was accepted. The match has not started.' }
   }
   return { phase: 'match_active', detail: 'A match is open on the local bridge.' }
-}
-
-export function canFileRocketLeagueResult(gate: { platform: string; pluginHandshake: 'none' | 'mock' | 'live' }): boolean {
-  return gate.platform === 'win32' && gate.pluginHandshake === 'live'
 }
 
 export function refusePlayUnlessReady(playReady: boolean): void {
@@ -310,3 +338,5 @@ export function pluginInstallPlan(): {
     detail: 'The C++ source is in native/rlcenter_career. No DLL has been compiled, so install and repair copy nothing.',
   }
 }
+
+export { startCareerBridge, type CareerBridge } from './server'

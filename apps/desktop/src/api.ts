@@ -303,11 +303,21 @@ export type RlCenterApi = {
   replyToChat: (careerId: string, conversationId: string, choice: string) => Promise<Conversation>
   listEvents: (careerId: string) => Promise<CareerEvent[]>
   listPersonHistory: (careerId: string, personId: string) => Promise<PersonHistoryRecord[]>
-  playMatch: () => Promise<never>
+  playMatch: (careerId: string) => Promise<{ armed: boolean; launched: false; fixtureId: string; detail: string }>
+  matchPlan: (careerId: string) => Promise<{ launched: false; decalForced: false; skill: string; note: string }>
+  repairPlugin: () => Promise<never>
   connectionStatus: () => Promise<{
     playReady: boolean
     probes: Array<{ name: string; status: string; detail: string }>
     plugin: { built: boolean; copiesFiles: boolean; destination: string; detail: string }
+    bridge: {
+      listening: boolean
+      address: '127.0.0.1'
+      port: number
+      phase: string
+      authenticated: boolean
+      lastError: string | null
+    }
   }>
   runMockBridge: (careerId: string) => Promise<Fixture>
   getCarPreset: (careerId: string, personId: string) => Promise<CarPreset>
