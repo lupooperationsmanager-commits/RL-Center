@@ -111,6 +111,25 @@ export function App() {
         await refresh()
         setScreen({ id: 'desktop', careerId: career.id, app: 'bank' })
       },
+      async finishSeason() {
+        const careers = await api().listCareers()
+        const career = careers.find((item) => item.name === 'Payroll')
+        if (!career) throw new Error('Payroll career is missing.')
+        const people = await api().listPeople(career.id)
+        for (const person of people.filter((item) => item.starterSlot !== null)) {
+          await api().setOvr(career.id, person.id, 96)
+        }
+        for (let step = 0; step < 24; step += 1) {
+          const trophies = await api().listTrophies(career.id)
+          if (trophies.length > 0) break
+          await api().simulateFixture(career.id)
+        }
+        const trophies = await api().listTrophies(career.id)
+        if (trophies.length === 0) throw new Error('The simulated season did not crown a champion.')
+        await api().rolloverSeason(career.id)
+        await refresh()
+        setScreen({ id: 'desktop', careerId: career.id, app: 'home' })
+      },
     }
   }, [refresh])
 

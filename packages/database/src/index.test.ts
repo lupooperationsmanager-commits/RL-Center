@@ -10,19 +10,27 @@ import {
   askCeo,
   createCareer,
   deleteCareer,
+  developStarters,
   ensureSquad,
   getCareer,
   getSetting,
+  hireStaff,
   journalLines,
   ledgerBalances,
   listCareers,
+  listContracts,
   listPayments,
   listPeople,
+  listSeasons,
+  listStandingHistory,
   listStandings,
+  listTrophies,
   offerContract,
   openDatabase,
   requestOwnContract,
   respondToContract,
+  rolloverSeason,
+  setPersonOvr,
   setPortraitPath,
   setSetting,
   setStarter,
@@ -201,9 +209,13 @@ describe('careers and ledger', () => {
     expect(payments.filter((item) => item.status === 'contingent')).toHaveLength(2)
     const paid = 500_000 + ask * 2 + 400_000
     const teamCash = () => accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents
-    const playerCash = () => accountBalances(db, career.id).find((row) => row.kind === 'player_cash')?.balanceCents
+    const wages = () => accountBalances(db, career.id).find((row) => row.personId === person.id)?.balanceCents
+    const controller = () => accountBalances(db, career.id).find((row) => row.kind === 'player_cash' && row.personId === null)?.balanceCents
     expect(teamCash()).toBe(STARTING_TEAM_CASH_CENTS - paid)
-    expect(playerCash()).toBe(500_000 + ask * 2)
+    expect(wages()).toBe(500_000 + ask * 2)
+    expect(controller()).toBe(0)
+    expect(accountBalances(db, career.id).find((row) => row.personId === other.id)?.balanceCents).toBe(0)
+    expect(payments.filter((item) => item.kind === 'salary' && item.status === 'completed').every((item) => item.amountCents === ask)).toBe(true)
     expect(accountBalances(db, career.id).find((row) => row.kind === 'transfer_expense')?.balanceCents).toBe(400_000)
     expect(ledgerBalances(db).debitCents).toBe(ledgerBalances(db).creditCents)
     settleDue(db, career.id)
@@ -258,8 +270,152 @@ describe('careers and ledger', () => {
     expect(accepted.status).toBe('active')
     expect(listPayments(db, career.id).every((payment) => payment.status !== 'completed')).toBe(true)
     settleDue(db, career.id)
-    expect(accountBalances(db, career.id).find((row) => row.kind === 'player_cash')?.balanceCents).toBeGreaterThan(0)
+    const createdAccount = accountBalances(db, career.id).find((row) => row.personId === created.id)
+    expect(createdAccount?.balanceCents).toBeGreaterThan(0)
+    expect(accountBalances(db, career.id).find((row) => row.personId === imported.id)?.balanceCents).toBe(0)
     expect(ledgerBalances(db).debitCents).toBe(ledgerBalances(db).creditCents)
+  })
+
+  it('pays a coach and a second player into their own accounts', () => {
+    const db = tempDb()
+    const career = createCareer(db, { ...input, role: 'general_manager', startingRating: null }, team)
+    const [first, second] = listPeople(db, career.id).filter((person) => person.kind === 'imported')
+    if (!first || !second) throw new Error('missing players')
+    const coach = hireStaff(db, career.id, 'Bench Coach')
+    const terms = (monthly: number) => ({
+      months: 1,
+      monthlySalaryCents: monthly,
+      signingBonusCents: 0,
+      transferFeeCents: 0,
+      performanceBonusCents: 0,
+      championshipBonusCents: 0,
+    })
+    offerContract(db, career.id, first.id, terms(expectedMonthlyCents(first.ovr, first.potential)))
+    offerContract(db, career.id, second.id, terms(expectedMonthlyCents(second.ovr, second.potential)))
+    offerContract(db, career.id, coach.id, terms(800_000))
+    settleDue(db, career.id)
+    const balance = (personId: string) => accountBalances(db, career.id).find((row) => row.personId === personId)?.balanceCents
+    expect(balance(first.id)).toBe(expectedMonthlyCents(first.ovr, first.potential))
+    expect(balance(second.id)).toBe(expectedMonthlyCents(second.ovr, second.potential))
+    expect(balance(coach.id)).toBe(800_000)
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'player_cash')?.balanceCents).toBe(0)
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'staff_cash')?.balanceCents).toBe(0)
+    expect(ledgerBalances(db).debitCents).toBe(ledgerBalances(db).creditCents)
+    settleDue(db, career.id)
+    expect(balance(first.id)).toBe(expectedMonthlyCents(first.ovr, first.potential))
+  })
+
+  it('moves a wage that was credited to the controller onto the contracted person', () => {
+    const file = tempFile()
+    const db = openDatabase(file)
+    const career = createCareer(db, { ...input, role: 'general_manager', startingRating: null }, team)
+    const person = listPeople(db, career.id).find((item) => item.kind === 'imported')
+    if (!person) throw new Error('missing player')
+    const contract = offerContract(db, career.id, person.id, {
+      months: 1,
+      monthlySalaryCents: expectedMonthlyCents(person.ovr, person.potential),
+      signingBonusCents: 0,
+      transferFeeCents: 0,
+      performanceBonusCents: 0,
+      championshipBonusCents: 0,
+    })
+    const paymentId = 'misdirected-wage'
+    db.prepare(
+      `INSERT INTO scheduled_payments (id, career_id, contract_id, person_id, kind, due_on, amount_cents, status)
+       VALUES (?, ?, ?, ?, 'salary', ?, 123_400, 'completed')`,
+    ).run(paymentId, career.id, contract.id, person.id, career.currentDay)
+    const controller = accountBalances(db, career.id).find((row) => row.kind === 'player_cash')
+    const teamCash = accountBalances(db, career.id).find((row) => row.kind === 'team_cash')
+    if (!controller || !teamCash) throw new Error('missing accounts')
+    const entryId = 'misdirected-entry'
+    db.prepare(`INSERT INTO journal_entries (id, career_id, posted_on, memo, idempotency_key) VALUES (?, ?, ?, ?, ?)`).run(
+      entryId,
+      career.id,
+      career.currentDay,
+      'salary for the wrong account',
+      `payment:${paymentId}`,
+    )
+    db.prepare(`INSERT INTO journal_lines (id, entry_id, account_id, debit_cents, credit_cents) VALUES (?, ?, ?, ?, 0)`).run(
+      'misdirected-debit',
+      entryId,
+      controller.id,
+      123_400,
+    )
+    db.prepare(`INSERT INTO journal_lines (id, entry_id, account_id, debit_cents, credit_cents) VALUES (?, ?, ?, 0, ?)`).run(
+      'misdirected-credit',
+      entryId,
+      teamCash.id,
+      123_400,
+    )
+    const again = openDatabase(file)
+    expect(accountBalances(again, career.id).find((row) => row.personId === person.id)?.balanceCents).toBe(123_400)
+    expect(accountBalances(again, career.id).find((row) => row.kind === 'player_cash' && row.personId === null)?.balanceCents).toBe(0)
+    expect(ledgerBalances(again).debitCents).toBe(ledgerBalances(again).creditCents)
+    const third = openDatabase(file)
+    expect(accountBalances(third, career.id).find((row) => row.personId === person.id)?.balanceCents).toBe(123_400)
+  })
+
+  it('crowns a simulated champion, pays the prize and bonus once, and keeps the old season', () => {
+    const file = tempFile()
+    const db = openDatabase(file)
+    const career = createCareer(db, { ...input, role: 'general_manager', startingRating: null }, team, '2026-12-01T00:00:00.000Z', [
+      { team: 'Team Vitality', teamId: 'rlcs:team-vitality' },
+    ])
+    const person = listPeople(db, career.id).find((item) => item.kind === 'imported' && item.starterSlot !== null)
+    if (!person) throw new Error('missing starter')
+    const salary = expectedMonthlyCents(person.ovr, person.potential)
+    offerContract(db, career.id, person.id, {
+      months: 6,
+      monthlySalaryCents: salary,
+      signingBonusCents: 0,
+      transferFeeCents: 0,
+      performanceBonusCents: 0,
+      championshipBonusCents: 250_000,
+    })
+    settleDue(db, career.id)
+    for (const starter of listPeople(db, career.id).filter((item) => item.starterSlot !== null)) {
+      setPersonOvr(db, career.id, starter.id, 99)
+    }
+    for (let step = 0; step < 12 && listTrophies(db, career.id).length === 0; step += 1) simulateNextFixture(db, career.id)
+    const trophies = listTrophies(db, career.id)
+    expect(trophies).toHaveLength(1)
+    expect(trophies[0]?.teamId).toBe(career.teamId)
+    expect(trophies[0]?.prizeCents).toBe(10_000_000)
+    expect(trophies[0]?.provenance).toBe('career_simulated')
+    expect(listSeasons(db, career.id).find((season) => season.status === 'active')?.stage).toBe('finished')
+    expect(accountBalances(db, career.id).find((row) => row.personId === person.id)?.balanceCents).toBe(salary + 250_000)
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe(
+      STARTING_TEAM_CASH_CENTS - salary - 250_000 + 10_000_000,
+    )
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'prize_income')?.balanceCents).toBe(10_000_000)
+    expect(ledgerBalances(db).debitCents).toBe(ledgerBalances(db).creditCents)
+    const cash = accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents
+    expect(() => simulateNextFixture(db, career.id)).toThrow(/scheduled/)
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe(cash)
+    expect(listTrophies(db, career.id)).toHaveLength(1)
+    const next = rolloverSeason(db, career.id)
+    expect(next.number).toBe(2)
+    expect(next.stage).toBe('group')
+    expect(listStandingHistory(db, career.id).some((row) => row.teamId === career.teamId && row.played > 0)).toBe(true)
+    expect(listStandings(db, career.id).every((row) => row.played === 0)).toBe(true)
+    expect(listContracts(db, career.id).some((contract) => contract.personId === person.id && contract.status === 'active')).toBe(true)
+    expect(listPeople(db, career.id).some((item) => item.displayName === person.displayName)).toBe(true)
+    expect(() => rolloverSeason(db, career.id)).toThrow(/in progress/)
+    const reopened = openDatabase(file)
+    expect(listTrophies(reopened, career.id)).toHaveLength(1)
+    expect(listStandingHistory(reopened, career.id).length).toBeGreaterThan(0)
+    expect(listStandings(reopened, career.id).every((row) => row.played === 0)).toBe(true)
+  })
+
+  it('raises a starter rating after a win when potential allows it', () => {
+    const db = tempDb()
+    const career = createCareer(db, { ...input, role: 'general_manager', startingRating: null }, team)
+    const starter = listPeople(db, career.id).find((person) => person.starterSlot === 0)
+    if (!starter) throw new Error('missing starter')
+    const lowered = setPersonOvr(db, career.id, starter.id, 60)
+    expect(lowered.potential).toBeGreaterThan(60)
+    developStarters(db, career.id)
+    expect(listPeople(db, career.id).find((person) => person.id === starter.id)?.ovr).toBe(61)
   })
 
   it('stores the launcher setting', () => {
