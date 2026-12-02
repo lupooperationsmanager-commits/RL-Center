@@ -3,7 +3,28 @@
 #include "bakkesmod/wrappers/GameEvent/ServerWrapper.h"
 #include "bakkesmod/wrappers/GameObject/PriWrapper.h"
 
+extern "C" __declspec(dllexport) const char RLCenterProtocolMarker[] = "RLCENTER_PROTOCOL_1";
+
 BAKKESMOD_PLUGIN(RLCenterCareer, "RL Center Career", "1.0.0", PLUGINTYPE_FREEPLAY)
+
+namespace {
+
+void refreshSession(BridgeClient& bridge, CareerSession& session) {
+  ArmedView armed;
+  CareerSession file = readCareerSession();
+  if (bridge.copyArmed(armed) && !armed.token.empty() && !armed.fixtureId.empty()) {
+    session.loaded = true;
+    session.token = armed.token;
+    session.fixtureId = armed.fixtureId;
+    session.playerName = !armed.playerName.empty() ? armed.playerName : file.playerName;
+    session.error.clear();
+  } else {
+    session = file;
+  }
+  if (session.loaded) bridge.noteFixture(session.fixtureId);
+}
+
+}  // namespace
 
 void RLCenterCareer::logState(const std::string& detail) {
   if (!cvarManager) return;
@@ -13,15 +34,12 @@ void RLCenterCareer::logState(const std::string& detail) {
 void RLCenterCareer::onLoad() {
   phase_ = "connecting";
   connection_ = readPluginConnection();
-  if (!connection_.loaded) {
-    phase_ = "disconnected";
-    logState(connection_.error);
-  } else if (!bridge_.start(connection_.token)) {
+  if (!bridge_.start(connection_.token)) {
     phase_ = "error";
     logState(bridge_.lastError());
   } else {
     phase_ = "connecting";
-    logState("The connection thread started. No match is armed yet. The token was not logged.");
+    logState("The connection thread started. It retries until RL center is open. No match is armed yet. The token was not logged.");
   }
   session_ = readCareerSession();
 
@@ -48,7 +66,7 @@ void RLCenterCareer::onUnload() {
 }
 
 void RLCenterCareer::onRoundStart(ServerWrapper caller) {
-  session_ = readCareerSession();
+  refreshSession(bridge_, session_);
   if (!session_.loaded || caller.IsNull()) {
     logState(session_.loaded ? "The match caller was empty." : "No match session is armed. No match event was sent.");
     return;
@@ -64,7 +82,7 @@ void RLCenterCareer::onRoundStart(ServerWrapper caller) {
 }
 
 void RLCenterCareer::onMatchEnded(ServerWrapper caller) {
-  session_ = readCareerSession();
+  refreshSession(bridge_, session_);
   if (!session_.loaded || caller.IsNull()) return;
   auto players = caller.GetPRIs();
   auto teams = caller.GetTeams();
@@ -109,6 +127,7 @@ void RLCenterCareer::onMatchEnded(ServerWrapper caller) {
 }
 
 void RLCenterCareer::onMatchDestroyed(ServerWrapper) {
+  refreshSession(bridge_, session_);
   if (!matchOpen_ || !session_.loaded) return;
   // Destroyed can fire with an unsafe caller. This path only cancels; it does not read stats.
   bridge_.sendMatchCancel(session_.token, session_.fixtureId, "The match was left before the result.");

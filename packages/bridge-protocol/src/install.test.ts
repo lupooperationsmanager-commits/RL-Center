@@ -11,6 +11,7 @@ function fakeDll(): Buffer {
   bytes.writeUInt32LE(0x40, 0x3c)
   bytes.write('PE\0\0', 0x40, 'ascii')
   bytes.write('RL Center Career', 0x50, 'ascii')
+  bytes.write('RLCENTER_PROTOCOL_1', 0x70, 'ascii')
   return bytes
 }
 
@@ -34,5 +35,10 @@ describe('plugin install', () => {
     expect(readFileSync(path.join(pluginsDir, 'other.dll'), 'utf8')).toBe('leave-me')
     expect(inspectPluginFile(Buffer.from('not a dll')).pe).toBe(false)
     expect(() => installCareerPlugin({ sourcePath: path.join(sourceDir, 'other.dll'), pluginsDir, approved: true })).toThrow(/Only rlcenter_career.dll/)
+    const stale = Buffer.from(fakeDll())
+    stale.fill(0, 0x70, 0x70 + 'RLCENTER_PROTOCOL_1'.length)
+    writeFileSync(source, stale)
+    expect(() => installCareerPlugin({ sourcePath: source, pluginsDir, approved: true })).toThrow(/protocol/)
+    expect(readFileSync(path.join(pluginsDir, 'other.dll'), 'utf8')).toBe('leave-me')
   })
 })

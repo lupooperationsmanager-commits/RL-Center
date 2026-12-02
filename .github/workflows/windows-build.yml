@@ -21,13 +21,20 @@ jobs:
         run: |
           cmake -S native/rlcenter_career -B native/rlcenter_career/build -DBAKKESMOD_SDK_DIR="$env:RUNNER_TEMP\BakkesModSDK"
           cmake --build native/rlcenter_career/build --config Release
+          $dll = "native/rlcenter_career/build/Release/rlcenter_career.dll"
+          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $dll))
+          $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+          if ($text -notlike "*RLCENTER_PROTOCOL_1*") { throw "The DLL is missing the protocol 1 marker." }
+          if ($text -notlike "*RL Center Career*") { throw "The DLL is missing the RL Center Career marker." }
       - uses: actions/upload-artifact@v4
         with:
           name: rlcenter_career
           path: native/rlcenter_career/build/Release/rlcenter_career.dll
+          if-no-files-found: error
 
   app:
     name: Test and compile the Electron app
+    needs: plugin
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,5 +43,53 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Time the database suite twice
+        shell: pwsh
+        run: |
+          $log = Join-Path (Get-Location) "windows-test-times.txt"
+          @(
+            "RL center database tests"
+            "Commit $env:GITHUB_SHA"
+            "Vitest testTimeout stays 20000. A longer timeout is not a fix for a slow query."
+          ) | Set-Content -Encoding utf8 $log
+          foreach ($pass in 1, 2) {
+            $json = "database-pass-$pass.json"
+            npx vitest run packages/database/src/index.test.ts --reporter=json --outputFile="$json"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "" | Add-Content $log
+            "PASS $pass" | Add-Content $log
+            node --input-type=module -e "import fs from 'node:fs'; const report = JSON.parse(fs.readFileSync(process.argv[1], 'utf8')); const rows = []; for (const file of report.testResults ?? []) { for (const test of file.assertionResults ?? []) rows.push(test); } rows.sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0)); for (const test of rows) console.log(String(test.duration ?? 0).padStart(6) + ' ms  ' + test.status + '  ' + test.fullName);" "$json" | Add-Content $log
+          }
       - run: npm test
-      - run: npm run build -w @rl-center/desktop
+      - uses: actions/download-artifact@v4
+        with:
+          name: rlcenter_career
+          path: apps/desktop/resources/beta
+      - name: Stamp the packaged plugin
+        shell: pwsh
+        run: |
+          $dll = "apps/desktop/resources/beta/rlcenter_career.dll"
+          if (-not (Test-Path $dll)) { throw "The matching DLL was not downloaded." }
+          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $dll))
+          $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+          if ($text -notlike "*RLCENTER_PROTOCOL_1*") { throw "Refusing to package a DLL for a different protocol." }
+          @{
+            name = "rlcenter_career.dll"
+            protocolVersion = 1
+            marker = "RLCENTER_PROTOCOL_1"
+            gitSha = $env:GITHUB_SHA
+            beta = $true
+          } | ConvertTo-Json | Set-Content -Encoding utf8 "apps/desktop/resources/beta/rlcenter_plugin.json"
+      - run: npm run dist:win -w @rl-center/desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RL-center-beta-setup
+          path: apps/desktop/release/RL-center-beta-setup.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-times
+          path: windows-test-times.txt
+          if-no-files-found: error

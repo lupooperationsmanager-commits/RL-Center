@@ -258,6 +258,11 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   padding: 54px 8vw 80px;
 }
 
+.setup-pad { padding: 0 0 8px; }
+.probe-list { display: grid; gap: 4px; margin: 8px 0; }
+.probe-list .roster-person { padding: 4px 0; }
+.probe-list .roster-person span:last-child { color: var(--muted); font-size: 13px; }
+
 .crumb {
   display: inline-block;
   background: #d7dde6;

@@ -1,0 +1,38 @@
+appId: com.rlcenter.app
+productName: RL center
+copyright: RL center development beta
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+asar: true
+npmRebuild: false
+nodeGypRebuild: false
+extraResources:
+  - from: resources/beta
+    to: beta
+  - from: ../../data/seed/rosters.json
+    to: seed/rosters.json
+  - from: ../../assets/branding/logo/RL_center_main_logo.png
+    to: branding/RL_center_main_logo.png
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  allowElevation: false
+  deleteAppDataOnUninstall: false
+  shortcutName: RL center (beta)
+  uninstallDisplayName: RL center (development beta)
+  artifactName: RL-center-beta-setup.${ext}
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico

@@ -307,10 +307,14 @@ export type RlCenterApi = {
   matchPlan: (careerId: string) => Promise<{ launched: false; decalForced: false; skill: string; note: string }>
   previewPlugin: () => Promise<{ fileName: string; source: string; bytes: number; detail: string; destination: string; copiesFiles: false }>
   installPlugin: () => Promise<{ copied: boolean; destination: string; backupPath: string | null; detail: string }>
+  previewBundledPlugin: () => Promise<{ fileName: string; source: string; bytes: number; detail: string; destination: string; copiesFiles: false }>
+  installBundledPlugin: () => Promise<{ copied: boolean; destination: string; backupPath: string | null; detail: string }>
   connectionStatus: () => Promise<{
     playReady: boolean
     probes: Array<{ name: string; status: string; detail: string }>
-    plugin: { built: boolean; copiesFiles: boolean; destination: string; detail: string }
+    plugin: { built: boolean; copiesFiles: boolean; destination: string; detail: string; protocolVersion?: number }
+    logFile?: string
+    betaVersion?: string
     bridge: {
       listening: boolean
       address: '127.0.0.1'

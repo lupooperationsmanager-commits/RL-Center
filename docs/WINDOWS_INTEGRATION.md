@@ -1,6 +1,6 @@
 # Windows integration
 
-This file is the check list for a Windows machine. Nothing in it has been executed here. The Linux session did not compile `rlcenter_career.dll`, did not launch Rocket League, and did not build the NSIS installer.
+This file is the check list for a Windows machine. The player-facing steps are in `WINDOWS_FIRST_PLAYABLE_TEST.md`. This Linux session did not launch Rocket League and did not install the beta.
 
 ## Plugin
 
@@ -22,7 +22,7 @@ cmake --build build --config Release
 
 The CMake target links `lib/pluginsdk.lib`, which is the library in the public SDK. The source uses `HookEventWithCaller<ServerWrapper>`, `UnhookEvent`, `GetPRIs`, `GetTeams`, `GetScore`, and the PRI match counters. Those signatures were checked against a local clone of https://github.com/bakkesmodorg/BakkesModSDK. The clone is not in this repository. This Linux machine did not compile the DLL.
 
-Windows CI run 46817331574 compiled the plugin from commit `94e1f08`, including the separate connection and match tokens, and uploaded the `rlcenter_career` artifact (35,740 bytes). Use that artifact, not the earlier one from run 46805779852. A compiled DLL is not a played match. The installer script remains unsigned and has not been compiled.
+Main already kept the working DLL and Electron build: run [46817982582](https://github.com/lupooperationsmanager-commits/RL-Center/actions/runs/46817982582) on commit `fab1193` passed both jobs at 11:35 PM CT. The development beta packages a new DLL from the same commit as the installer and refuses a file that lacks `RLCENTER_PROTOCOL_1`. A compiled DLL is not a played match.
 
 ## RLBot
 
@@ -32,6 +32,6 @@ Psyonix bot skills documented by the v5 match file are Beginner, Rookie, Pro, an
 
 ## Installer
 
-`installer/rl-center.nsi` is unsigned. Compile it with NSIS only on Windows. The install directory is `%LOCALAPPDATA%\RL center`. It must not be pointed at an RL Career Hub folder.
+The Windows workflow runs `npm run dist:win -w @rl-center/desktop`. electron-builder compiles the unsigned NSIS installer `RL-center-beta-setup.exe` and uploads it. Uninstall does not delete `%APPDATA%\RL center`. The installer does not reference RL Career Hub.
 
-`scripts/windows/build-app.ps1` runs the TypeScript build and, if `makensis` is on PATH, compiles the installer. It has not been run.
+`installer/rl-center.nsi` is not the beta installer. `scripts/windows/build-app.ps1` calls the same electron-builder command. It has not been run on a Windows PC in this session.

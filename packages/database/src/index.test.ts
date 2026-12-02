@@ -895,6 +895,8 @@ describe('careers and ledger', () => {
     )
     expect(() => acceptPluginEvent(db, career.id, script, connectionToken, 'not-a-witness')).toThrow(/authenticated plugin/)
     expect(() => acceptPluginEvent(db, career.id, wrongNames, connectionToken, sealMatchWitness(matchToken))).toThrow(/not in the saved lineup/)
+    expect(listCareerEvents(db, career.id).some((event) => event.body.includes('not in the saved lineup'))).toBe(true)
+    expect(listFixtures(db, career.id).find((item) => item.id === fixture.id)?.yourScore).toBeNull()
     const cancelled = acceptPluginEvent(db, career.id, withSession(mockCancelScript(connectionToken, fixture.id, 'stop')), connectionToken, sealMatchWitness(matchToken))
     expect(cancelled.status).toBe('scheduled')
     expect(cancelled.yourScore).toBeNull()

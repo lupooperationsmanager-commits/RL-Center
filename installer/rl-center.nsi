@@ -1,7 +1,8 @@
-; Unsigned NSIS script for RL center.
-; This file has not been compiled or installed on Windows.
-; It must not be described as a tested installer until that happens.
-; It does not reference or modify an RL Career Hub installation.
+; This script is not the development beta installer.
+; The Windows workflow compiles the beta with electron-builder NSIS:
+; apps/desktop/electron-builder.yml produces RL-center-beta-setup.exe.
+; That installer does not reference or modify an RL Career Hub installation.
+; Uninstall does not delete %APPDATA%\RL center, where saves live.
 
 !define PRODUCT_NAME "RL center"
 !define APP_ID "com.rlcenter.app"

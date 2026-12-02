@@ -492,7 +492,7 @@ function MatchCenter({
   const [connection, setConnection] = useState<{
     playReady: boolean
     probes: Array<{ name: string; status: string; detail: string }>
-    bridge?: { listening: boolean; authenticated: boolean; lastError: string | null }
+    bridge?: { listening: boolean; authenticated: boolean; matchSessionReady?: boolean; lastError: string | null }
   } | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -561,12 +561,34 @@ function MatchCenter({
         <strong>{fixture?.opponentScore ?? '–'}</strong>
         <span>{fixture?.opponentName ?? 'Opponent'}</span>
       </div>
+      <p className="connection-pill" data-testid="plugin-connected">
+        {connection?.bridge?.authenticated ? 'Plugin Connected' : 'Plugin not connected'}
+      </p>
+      <p className="connection-pill" data-testid="match-ready">
+        {connection?.bridge?.matchSessionReady ? 'Match Ready' : 'Match not ready'}
+      </p>
       <p className="connection-pill">
         {bridge?.detail ?? 'The local bridge has not reported.'}{' '}
-        {connection?.bridge?.authenticated ? 'Plugin authenticated.' : 'Plugin not authenticated.'}{' '}
         {sessionProbe?.detail ?? 'Match session is not armed.'} RLBot was not started.
       </p>
       <p>{source}</p>
+      <h3>Your lineup</h3>
+      <div className="starter-desk">
+        {starters.map((person) => (
+          <article key={person.id}>
+            <Portrait name={person.displayName} src={person.portraitDataUrl} size={72} />
+            <strong>{person.displayName}</strong>
+            <span>OVR {person.ovr}</span>
+            <span>{person.goals} goals · {person.assists} assists · {person.saves} saves · {person.shots} shots</span>
+          </article>
+        ))}
+      </div>
+      <p>Chemistry {chemistry ?? '—'} · Table {row ? `${row.points} pts from ${row.played} played` : 'no row yet'}</p>
+      {fixture?.opponentPlayers && fixture.opponentPlayers.length > 0 ? (
+        <p className="money-note">Opposition snapshot: {fixture.opponentPlayers.join(', ')}. These are saved roster names, not live Rocket League ratings.</p>
+      ) : (
+        <p className="money-note">No confirmed opponent lineup is stored for this fixture.</p>
+      )}
       <p>
         {starters.map((person) => `${person.displayName} ${person.goals} goals, ${person.shots} shots`).join(' · ')}
         {' · '}
@@ -582,7 +604,10 @@ function MatchCenter({
           disabled={!connection?.playReady}
           onClick={() => {
             setError(null)
-            void api().playMatch(career.id).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Play Match did not start.'))
+            void api()
+              .playMatch(career.id)
+              .then((result) => setPlanNote(result.detail))
+              .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Play Match did not start.'))
           }}
         >
           Play Match in Rocket League
@@ -623,20 +648,6 @@ function MatchCenter({
           </button>
         ) : null}
       </div>
-      <div className="starter-desk">
-        {starters.map((person) => (
-          <article key={person.id}>
-            <Portrait name={person.displayName} src={person.portraitDataUrl} size={112} />
-            <strong>{person.displayName}</strong>
-            <span>OVR {person.ovr}</span>
-            <span>{person.goals} goals · {person.assists} assists · {person.saves} saves · {person.shots} shots</span>
-          </article>
-        ))}
-      </div>
-      <p>Chemistry {chemistry ?? '—'} · Table {row ? `${row.points} pts from ${row.played} played` : 'no row yet'}</p>
-      {fixture?.opponentPlayers && fixture.opponentPlayers.length > 0 ? (
-        <p className="money-note">Opposition snapshot: {fixture.opponentPlayers.join(', ')}. Not a confirmed match-day lineup.</p>
-      ) : null}
       {!playable ? <p className="money-note">This role can simulate a match and cannot file a played result.</p> : null}
       {error ? <p className="error">{error}</p> : null}
     </section>

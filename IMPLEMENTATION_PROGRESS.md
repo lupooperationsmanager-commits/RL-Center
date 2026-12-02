@@ -2,7 +2,7 @@
 
 Updated 1 December 2026, America/Chicago. Status values: `not_started`, `in_progress`, `blocked`, `tested`, `done`.
 
-The original RL Career Hub install was not modified. None of the `cursor/*-778b` branches are merged into `main`.
+The original RL Career Hub install was not modified. Pull request 10 is on `main` at `fab1193`. Windows run [46817982582](https://github.com/lupooperationsmanager-commits/RL-Center/actions/runs/46817982582) passed both the DLL and Electron jobs for that merge at 11:35 PM CT on December 1, 2026.
 
 The first Electron shots stay in `docs/screenshots/milestone-1/`. The squad upgrade shots are in `docs/screenshots/squad-upgrade/`. Both sets were captured from the Electron window on Linux. They are not a Windows install test, and Steam, Epic, BakkesMod, RLBot, and LAN are NOT VERIFIED.
 
@@ -15,8 +15,8 @@ The first Electron shots stay in `docs/screenshots/milestone-1/`. The squad upgr
 | 04 Supplied artwork | tested | Logo, wallpaper, seven 512×512 icons, and both league marks are the supplied files and are shown with `object-fit: contain`. 125% Windows scaling was not checked. |
 | 05 Design system | in_progress | Shared dark/blue panels, cards, and buttons are in `apps/desktop/src/styles.css`. |
 | 06 Electron foundation | tested | Context isolation on, node integration off, typed preload. `npm test` and `npm run typecheck` passed. Electron launched on Linux. |
-| 07 Windows installer | in_progress | `installer/rl-center.nsi` and `scripts/windows/build-app.ps1` are ready for a Windows machine. Neither has been compiled or run. The script is unsigned and installs under `%LOCALAPPDATA%\RL center`. |
-| 08 Setup diagnostics | in_progress | Setup now prints the connection probes. On this Linux session every probe stays not checked or missing, and Play Match stays off. Steam or Epic can be saved. Nothing is marked connected. |
+| 07 Windows installer | in_progress | The Windows workflow builds an unsigned NSIS beta with electron-builder and uploads `RL-center-beta-setup.exe`. `installer/rl-center.nsi` is not that installer. Uninstall leaves `%APPDATA%\RL center`. This Linux session did not run the installer. |
+| 08 Setup diagnostics | in_progress | Setup shows Plugin Connected and Match Ready separately, plus the launcher, game, BakkesMod, DLL, bridge, and RLBot rows. Install / Repair Plugin previews the packaged protocol-1 DLL and copies it only after approval. On this Linux capture both pills stay off. |
 | 09 Welcome | tested | `01-welcome.png` shows the supplied logo and PRESS ANYTHING TO START. The Hub set has no welcome shot (`reference_missing`). |
 | 10 Main menu | tested | `02-main-menu.png` matches `reference/original_rl_career_hub/screenshots/01-main-menu.jpg`: three cards, Setup, Exit. Accent is blue. Arrow-key focus is covered by a unit test. |
 | 11 Database | in_progress | Schema version 9 adds a car-preset decal column. `result_source` can be `simulated`, `mock_bridge`, or `rocket_league`. A `rocket_league` row is written only when the caller reports a Windows live handshake. Older saves are altered in place. |
@@ -33,7 +33,7 @@ The first Electron shots stay in `docs/screenshots/milestone-1/`. The squad upgr
 | 31–35 Bank and payroll | in_progress | The earlier bank shot credited zen's $50,000 salary and $5,000 signing bonus to the account named after the person controlling the career. That was a real recipient bug. Each person now has an account linked by person id. `08-bank.png` shows zen personal bank at $55,000.00 and Atow. and Vatira at $0.00. Lupo's unlinked account is not shown. A wage posted to the controller is moved onto the contracted person when the save is opened, without a second copy. A coach and a second player are covered by tests. Transfer installments stay a club expense. Day 1 through day 36 still pays once. A wage-budget approval does not create cash. A CEO cash injection does. Prize money is a separate credit. |
 | 36–39 Competitions | in_progress | A career creates a simulated regional table and up to eight group fixtures from the saved snapshot. After those matches, the save adds semifinals when four or more teams are ranked, otherwise a final. The format is labeled a customizable career simulation. One simulated win gave Gentle Mates 3 points in `09-standings.png`. Official results are not overwritten. 2027 CRL schools still have no invented players. Real RLCS and CRL bracket documents are not imported. |
 | 40 Season rollover | in_progress | When the final is saved, one trophy is written and a $100,000.00 RL center season prize is deposited once if the user's club wins. A championship bonus is paid only then, to the contracted person. `11-champion.png` shows Gentle Mates, season 2, and team cash $2,540,500.00 after the $100,000.00 prize and the $2,500.00 bonus. Rollover archives the table, resets the live table, and keeps contracts, cash, and the saved roster. A second rollover is refused while the new season is in progress. |
-| 41–45 Rocket League connection | in_progress | Electron listens on `127.0.0.1:27401`. The plugin authenticates with `rlcenter_connection.json` before any match. Play Match writes a separate `rlcenter_session.json`. A `rocket_league` row requires a witnessed hello, armed match, match-start, and match-result on Windows. A DLL file in a folder cannot authorize that row. Windows CI run 46817331574 compiled the updated plugin and uploaded a 35,740 byte `rlcenter_career` artifact. The Electron job on that run failed because three database tests passed the work but exceeded Vitest's 5 second default on the Windows runner. The suite limit is now 20 seconds. No live Rocket League match has been played. |
+| 41–45 Rocket League connection | in_progress | Electron listens on `127.0.0.1:27401`. The plugin retries hello before a match is selected. Play Match sends a separate match token on the open socket and writes a protected session file. A `rocket_league` row still needs a witnessed hello, armed match, match-start, and match-result on Windows. Disconnects, expiry, bad statistics, a mismatched lineup, and a duplicate result do not award a win. No live Rocket League match has been played. |
 | 46–50 LAN and release | not_started | LAN stays `not_verified`. A shared public IP is not treated as a connection. No two-machine test has been run. |
 
 ## Squad upgrade, 1 December 2026
@@ -90,4 +90,12 @@ The Electron main process starts the loopback bridge on port 27401 and writes th
 
 RLBot v5 is the chosen target and is still described as pre-release at https://wiki.rlbot.org/v5/framework/v5/. Career difficulty maps to the documented Psyonix skills Beginner, Rookie, Pro, and Allstar. The match plan is not launched, and it does not force a decal.
 
-Play Match stays disabled. The plugin install plan copies nothing. `docs/WINDOWS_INTEGRATION.md` is the Windows check list. Steam, Epic, Rocket League, BakkesMod, the DLL, RLBot, replays, LAN, and the installer remain NOT VERIFIED.
+Play Match stays disabled on this Linux capture. `WINDOWS_FIRST_PLAYABLE_TEST.md` is the PC test guide. Steam, Epic, Rocket League, BakkesMod, the DLL inside BakkesMod, RLBot, replays, LAN, and a run of the installer on a gaming PC remain NOT VERIFIED.
+
+## Windows beta, 1 December 2026
+
+Development beta `0.2.0-beta.1`. `npm test` passed 38 tests. `npm run typecheck` passed. The Linux database suite finished in about 850 ms. The slowest test was 80 ms. The three tests that previously hit the 5 second Windows cap are `raises a starter rating` (80 ms here), `saves a career` (50 ms), and `does not give a coach a player rating` (30 ms). The Windows workflow now runs that file twice and uploads `windows-test-times`. The 20 second cap was not raised.
+
+The plugin thread retries the connection, reads a `match-arm` message without a game restart, and keeps `RLCENTER_PROTOCOL_1` in the DLL. Token files are mode `0600` on this machine and are removed when the app quits. The log redacts long hex strings.
+
+`24-setup.png` shows Plugin not connected, Match not ready, and the first connection rows. `22-match-center.png` shows the saved lineup with OVR 78, 87, and 60. Rocket League was not launched. The NSIS beta is produced by the Windows job and has not been installed here.

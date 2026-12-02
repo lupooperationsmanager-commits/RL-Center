@@ -111,4 +111,85 @@ describe('career bridge', () => {
     again.end()
     await bridge.stop()
   })
+
+  it('arms over the open socket and refuses an expired, dropped, or inconsistent result', async () => {
+    const seen: string[] = []
+    const audits: string[] = []
+    let clock = 1_000
+    const bridge = await startCareerBridge({
+      port: 0,
+      now: () => clock,
+      sessionMs: 50,
+      onAudit: (event) => audits.push(event.kind),
+      onTerminal: (event) => seen.push(event.outcome.status),
+    })
+    const incoming: Buffer[] = []
+    const socket = await hold(bridge.port, (client) => {
+      client.on('data', (chunk) => incoming.push(chunk))
+      client.write(`${JSON.stringify({ type: 'hello', protocolVersion: 1, token: bridge.connectionToken() })}\n`)
+    })
+    await pause()
+    const session = bridge.arm({ careerId: 'career-1', fixtureId: 'fixture-1', playerName: 'Atow.' })
+    await pause()
+    const armedText = Buffer.concat(incoming).toString('utf8')
+    expect(armedText).toContain('"type":"match-arm"')
+    expect(armedText).toContain('"playerName":"Atow."')
+    expect(JSON.stringify(bridge.health())).not.toContain(session.token)
+    expect(JSON.stringify(bridge.health())).not.toContain(bridge.connectionToken())
+    clock += 100
+    socket.write(
+      `${JSON.stringify({ type: 'match-start', eventId: 'late', sequence: 1, fixtureId: 'fixture-1', sessionToken: session.token })}\n`,
+    )
+    await pause()
+    expect(audits).toContain('session_expired')
+    expect(seen).toEqual([])
+    socket.destroy()
+    await bridge.stop()
+
+    const live: string[] = []
+    const notes: string[] = []
+    const next = await startCareerBridge({
+      port: 0,
+      onAudit: (event) => notes.push(`${event.kind}:${event.detail}`),
+      onTerminal: (event) => live.push(event.outcome.status),
+    })
+    const active = await hold(next.port, (client) => {
+      client.write(`${JSON.stringify({ type: 'hello', protocolVersion: 1, token: next.connectionToken() })}\n`)
+    })
+    await pause()
+    const match = next.arm({ careerId: 'career-1', fixtureId: 'fixture-1', playerName: 'Atow.' })
+    active.write(
+      `${JSON.stringify({ type: 'match-start', eventId: 'drop-start', sequence: 1, fixtureId: 'fixture-1', sessionToken: match.token })}\n`,
+    )
+    await pause()
+    active.destroy()
+    await pause()
+    expect(live).toEqual([])
+    expect(notes.some((item) => item.startsWith('incomplete'))).toBe(true)
+    const retry = await hold(next.port, (client) => {
+      client.write(`${JSON.stringify({ type: 'hello', protocolVersion: 1, token: next.connectionToken() })}\n`)
+    })
+    await pause()
+    retry.write(
+      `${[
+        JSON.stringify({ type: 'match-start', eventId: 'bad-start', sequence: 1, fixtureId: 'fixture-1', sessionToken: match.token }),
+        JSON.stringify({
+          type: 'match-result',
+          eventId: 'bad-stats',
+          sequence: 2,
+          fixtureId: 'fixture-1',
+          sessionToken: match.token,
+          yourScore: 3,
+          opponentScore: 1,
+          players: players.map((player) => ({ ...player, goals: 0, shots: 0 })),
+        }),
+      ].join('\n')}\n`,
+    )
+    await pause()
+    expect(live).toEqual([])
+    expect(notes.some((item) => item.startsWith('unsupported_stats'))).toBe(true)
+    expect(next.health().lastError).toMatch(/goals|statistics|Shots/)
+    retry.end()
+    await next.stop()
+  })
 })

@@ -3581,32 +3581,76 @@ export function cancelMockBridge(db: DatabaseSync, careerId: string): FixtureRec
   return applyMockSession(db, career, fixture, mockCancelScript(MOCK_BRIDGE_TOKEN, fixture.id, randomUUID()), MOCK_BRIDGE_TOKEN)
 }
 
+export function recordBridgeAudit(db: DatabaseSync, careerId: string, fixtureId: string, kind: string, detail: string): void {
+  const career = getCareer(db, careerId)
+  if (!career) return
+  const text = detail.replace(/[A-Fa-f0-9]{32,}/g, '[redacted]').slice(0, 240)
+  const key = `audit:${fixtureId}:${kind}`
+  const existing = db.prepare('SELECT id FROM career_events WHERE idempotency_key = ?').get(key)
+  if (existing) return
+  recordEvent(db, {
+    careerId,
+    kind: 'bridge_audit',
+    subjectId: fixtureId,
+    headline: 'Match verification',
+    body: text,
+    createdOn: career.currentDay,
+    key,
+  })
+  db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+    randomUUID(),
+    careerId,
+    text,
+    career.currentDay,
+    'bridge_audit',
+  )
+}
+
 export function acceptPluginEvent(db: DatabaseSync, careerId: string, messages: BridgeMessage[], token: string, witnessId: string): FixtureRecord {
   const career = getCareer(db, careerId)
   if (!career) throw new Error('Career was not found.')
   if (!canPlayMatch(career.role)) throw new Error('This role cannot file a played match. Simulate the fixture for a career-simulation result.')
   const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled' && (item.homeTeamId == null || item.homeTeamId === career.teamId || item.opponentTeamId === career.teamId))
-  if (!fixture) throw new Error('No scheduled match is saved.')
+  if (!fixture) {
+    const saved = listFixtures(db, careerId).find((item) => item.resultSource === 'rocket_league')
+    if (saved) recordBridgeAudit(db, careerId, saved.id, 'duplicate', 'A second result arrived. The saved result was kept.')
+    throw new Error('No scheduled match is saved.')
+  }
   const witness = consumeMatchWitness(witnessId)
   if (!witness?.connectionAuthenticated || !witness.matchArmed || !witness.sawMatchStart) {
-    throw new Error('A genuine result needs an authenticated plugin, an armed match, and a match-start event. Nothing was written.')
+    const reason = 'A genuine result needs an authenticated plugin, an armed match, and a match-start event. Nothing was written.'
+    recordBridgeAudit(db, careerId, fixture.id, 'unwitnessed', reason)
+    throw new Error(reason)
   }
   const outcome = reduceBridge(messages, token, { matchToken: witness.matchToken })
-  if (outcome.status === 'rejected') throw new Error(outcome.reason)
+  if (outcome.status === 'rejected') {
+    recordBridgeAudit(db, careerId, fixture.id, 'rejected', outcome.reason)
+    throw new Error(outcome.reason)
+  }
   if (outcome.status === 'pending') throw new Error('The bridge has not finished the match.')
-  if (outcome.fixtureId !== fixture.id) throw new Error('The bridge named a different match. Nothing was written.')
+  if (outcome.fixtureId !== fixture.id) {
+    const reason = 'The bridge named a different match. Nothing was written.'
+    recordBridgeAudit(db, careerId, fixture.id, 'fixture_mismatch', reason)
+    throw new Error(reason)
+  }
   const starters = assertThreeStarters(db, career.id)
   if (!messages.some((message) => message.type === 'match-start')) {
-    throw new Error('A result needs a match-start event. Nothing was written.')
+    const reason = 'A result needs a match-start event. Nothing was written.'
+    recordBridgeAudit(db, careerId, fixture.id, 'incomplete', reason)
+    throw new Error(reason)
   }
   if (outcome.status === 'result') {
     const expected = new Set(starters.map((person) => person.displayName))
     const received = new Set(outcome.players.map((player) => player.name))
     if (expected.size !== received.size || [...expected].some((name) => !received.has(name))) {
-      throw new Error('The result names a player who is not in the saved lineup. Nothing was written.')
+      const reason = 'The result names a player who is not in the saved lineup. Nothing was written.'
+      recordBridgeAudit(db, careerId, fixture.id, 'lineup_mismatch', reason)
+      throw new Error(reason)
     }
     if (witness.platform !== 'win32' || process.platform !== 'win32') {
-      throw new Error('This process is not Windows. The fixture stays scheduled. A DLL file cannot make this result genuine.')
+      const reason = 'This process is not Windows. The fixture stays scheduled. A DLL file cannot make this result genuine.'
+      recordBridgeAudit(db, careerId, fixture.id, 'not_windows', reason)
+      throw new Error(reason)
     }
   }
   db.exec('BEGIN')

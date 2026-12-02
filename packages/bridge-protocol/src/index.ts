@@ -1,4 +1,6 @@
-export const PROTOCOL_VERSION = 1
+import { PROTOCOL_VERSION } from './version'
+
+export { MATCH_SESSION_MS, PROTOCOL_MARKER, PROTOCOL_VERSION } from './version'
 export const BRIDGE_HOST = '127.0.0.1'
 export const BRIDGE_PORT = 27401
 
@@ -176,6 +178,7 @@ export function probeConnections(input: {
   matchSessionReady: boolean
   rlbotFound: boolean
   replayFound: boolean
+  packaged?: boolean
 }): { probes: ConnectionProbe[]; playReady: boolean } {
   const windows = input.platform === 'win32'
   const playReady =
@@ -272,8 +275,10 @@ export function probeConnections(input: {
       },
       {
         name: 'Windows installer',
-        status: 'unsigned',
-        detail: 'installer/rl-center.nsi has not been compiled. A compiled installer is not a gameplay test.',
+        status: input.packaged ? 'found' : 'unsigned',
+        detail: input.packaged
+          ? 'This window is the packaged development beta. Installing it is not a gameplay test.'
+          : 'The Windows workflow builds RL-center-beta-setup.exe. This process is not that packaged app.',
       },
       {
         name: 'LAN',
@@ -361,26 +366,32 @@ export function rlbotMatchPlan(input: {
     launched: false,
     decalForced: false,
     skill,
-    note: 'RLBot v5 is still pre-release. This plan was not sent to RLBot, and no team decal was written.',
+    note: 'RLBot v5 is still pre-release. This plan was not sent to RLBot, and Rocket League was not launched. No team decal was written. After Match Ready, start the offline match yourself.',
   }
 }
 
-export function pluginInstallPlan(): {
+export function pluginInstallPlan(input?: { packaged?: boolean }): {
   dllName: 'rlcenter_career.dll'
-  built: false
+  built: boolean
+  protocolVersion: number
   destination: string
   copiesFiles: false
   detail: string
 } {
+  const packaged = input?.packaged === true
   return {
     dllName: 'rlcenter_career.dll',
-    built: false,
+    built: packaged,
+    protocolVersion: PROTOCOL_VERSION,
     destination: '%APPDATA%\\bakkesmod\\bakkesmod\\plugins\\rlcenter_career.dll',
     copiesFiles: false,
-    detail: 'Choose rlcenter_career.dll from the Windows build artifact or a local build. Nothing is copied until you approve it.',
+    detail: packaged
+      ? `The development beta includes rlcenter_career.dll for protocol ${PROTOCOL_VERSION}. Install / Repair shows the copy and waits for approval.`
+      : `This window does not include the Windows DLL. Use the rlcenter_career artifact from the same run as the installer. Nothing is copied until you approve it.`,
   }
 }
 
 export { sealMatchWitness, consumeMatchWitness, type SealedWitness } from './witness'
 export { inspectPluginFile, installCareerPlugin } from './install'
-export { startCareerBridge, type CareerBridge, type BridgeHealth } from './server'
+export { removeSecretFile, writeSecretFile } from './secrets'
+export { startCareerBridge, type CareerBridge, type BridgeAudit, type BridgeHealth } from './server'

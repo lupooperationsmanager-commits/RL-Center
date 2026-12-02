@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
-import { inspectPluginFile, installCareerPlugin, pluginInstallPlan, probeConnections, refusePlayUnlessReady, rlbotMatchPlan, startCareerBridge, type CareerBridge } from '@rl-center/bridge-protocol'
+import { inspectPluginFile, installCareerPlugin, pluginInstallPlan, probeConnections, PROTOCOL_VERSION, refusePlayUnlessReady, removeSecretFile, rlbotMatchPlan, startCareerBridge, writeSecretFile, type CareerBridge } from '@rl-center/bridge-protocol'
 import { APP_ID, PRODUCT_NAME, canPlayMatch, sniffImage, type CreateCareerInput } from '@rl-center/domain'
 import {
   accountBalances,
@@ -55,6 +55,7 @@ import {
   setEditorPortrait,
   runMockBridge,
   acceptPluginEvent,
+  recordBridgeAudit,
   rolloverSeason,
   setPersonOvr,
   setPortraitPath,
@@ -85,6 +86,43 @@ if (process.platform === 'win32') {
 
 const repoRoot = path.resolve(__dirname, '../../..')
 const databaseFile = path.join(userData, 'rl-center.sqlite')
+const BETA_VERSION = '0.2.0-beta.1'
+
+function careerLog(line: string): void {
+  const redacted = line.replace(/[A-Fa-f0-9]{32,}/g, '[redacted]')
+  const directory = path.join(userData, 'logs')
+  mkdirSync(directory, { recursive: true })
+  appendFileSync(path.join(directory, 'rl-center.log'), `${new Date().toISOString()} ${redacted}\n`)
+}
+
+function bakkesRoot(): string | null {
+  if (process.platform !== 'win32' || !process.env.APPDATA) return null
+  return path.join(process.env.APPDATA, 'bakkesmod')
+}
+
+function connectionFile(): string | null {
+  const root = bakkesRoot()
+  return root ? path.join(root, 'rlcenter_connection.json') : null
+}
+
+function sessionFile(): string | null {
+  const root = bakkesRoot()
+  return root ? path.join(root, 'rlcenter_session.json') : null
+}
+
+function bundledDll(): string | null {
+  const candidates = [
+    path.join(process.resourcesPath, 'beta', 'rlcenter_career.dll'),
+    path.join(__dirname, '..', 'resources', 'beta', 'rlcenter_career.dll'),
+  ]
+  return candidates.find((item) => existsSync(item)) ?? null
+}
+
+function pluginDestination(): string {
+  return process.platform === 'win32' && process.env.APPDATA
+    ? path.join(process.env.APPDATA, 'bakkesmod', 'bakkesmod', 'plugins', 'rlcenter_career.dll')
+    : ''
+}
 
 type SeedFile = {
   sourceWorkbook: string
@@ -93,8 +131,20 @@ type SeedFile = {
   entries: RosterTeam[]
 }
 
+function outsideFile(packagedParts: string[], repoParts: string[]): string {
+  try {
+    if (process.resourcesPath) {
+      const packaged = path.join(process.resourcesPath, ...packagedParts)
+      if (existsSync(packaged)) return packaged
+    }
+  } catch {
+    // process.resourcesPath is not available before the app is ready
+  }
+  return path.join(repoRoot, ...repoParts)
+}
+
 function loadSeed(): SeedFile {
-  const file = path.join(repoRoot, 'data/seed/rosters.json')
+  const file = outsideFile(['seed', 'rosters.json'], ['data', 'seed', 'rosters.json'])
   return JSON.parse(readFileSync(file, 'utf8')) as SeedFile
 }
 
@@ -117,11 +167,11 @@ function createWindow(): void {
     height: 900,
     minWidth: 1280,
     minHeight: 720,
-    title: PRODUCT_NAME,
+    title: `${PRODUCT_NAME} (development beta)`,
     backgroundColor: '#12151c',
     autoHideMenuBar: true,
     show: false,
-    icon: path.join(repoRoot, 'assets/branding/logo/RL_center_main_logo.png'),
+    icon: outsideFile(['branding', 'RL_center_main_logo.png'], ['assets', 'branding', 'logo', 'RL_center_main_logo.png']),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -324,25 +374,36 @@ app.whenReady().then(() => {
   let bridgeError: string | null = null
   const bridgeReady = startCareerBridge({
     port: 27401,
+    onAudit: (event) => {
+      try {
+        recordBridgeAudit(db, event.careerId, event.fixtureId, event.kind, event.detail)
+        careerLog(`bridge ${event.kind}: ${event.detail}`)
+      } catch (error) {
+        bridgeError = error instanceof Error ? error.message : 'The bridge note was not saved.'
+        careerLog(bridgeError)
+      }
+    },
     onTerminal: (event) => {
       try {
         if (!careerBridge) throw new Error('The local bridge is not listening.')
         acceptPluginEvent(db, event.session.careerId, event.messages, careerBridge.connectionToken(), event.witnessId)
+        careerLog(`bridge ${event.outcome.status} for fixture ${event.session.fixtureId}`)
       } catch (error) {
         bridgeError = error instanceof Error ? error.message : 'The bridge event was not saved.'
+        careerLog(bridgeError)
+      } finally {
+        removeSecretFile(sessionFile())
       }
     },
   })
     .then((bridge) => {
       careerBridge = bridge
       activeBridge = bridge
-      if (process.platform === 'win32' && process.env.APPDATA) {
-        const directory = path.join(process.env.APPDATA, 'bakkesmod')
-        mkdirSync(directory, { recursive: true })
-        writeFileSync(
-          path.join(directory, 'rlcenter_connection.json'),
-          JSON.stringify({ protocolVersion: 1, port: bridge.port, token: bridge.connectionToken() }),
-        )
+      const file = connectionFile()
+      if (file) {
+        removeSecretFile(sessionFile())
+        writeSecretFile(file, JSON.stringify({ protocolVersion: PROTOCOL_VERSION, port: bridge.port, token: bridge.connectionToken() }))
+        careerLog('The connection file was replaced for this launch. The token was not logged.')
       }
     })
     .catch((error: unknown) => {
@@ -407,8 +468,11 @@ app.whenReady().then(() => {
         matchSessionReady: health?.matchSessionReady === true,
         rlbotFound: found.rlbotFound,
         replayFound: found.replayFound,
+        packaged: app.isPackaged,
       }),
-      plugin: pluginInstallPlan(),
+      plugin: pluginInstallPlan({ packaged: Boolean(bundledDll()) }),
+      logFile: path.join(userData, 'logs', 'rl-center.log'),
+      betaVersion: BETA_VERSION,
       bridge: health ?? {
         listening: false,
         address: '127.0.0.1' as const,
@@ -696,30 +760,52 @@ app.whenReady().then(() => {
     const source = choice.filePaths[0]
     const bytes = readFileSync(source)
     const inspected = inspectPluginFile(bytes)
-    selectedPlugin = inspected.pe && inspected.marked ? source : null
-    const destination =
-      process.platform === 'win32' && process.env.APPDATA
-        ? path.join(process.env.APPDATA, 'bakkesmod', 'bakkesmod', 'plugins', 'rlcenter_career.dll')
-        : ''
+    selectedPlugin = inspected.pe && inspected.marked && inspected.protocol ? source : null
     return {
       fileName: path.basename(source),
       source,
       bytes: bytes.length,
       detail: inspected.detail,
-      destination,
-      copiesFiles: false,
+      destination: pluginDestination(),
+      copiesFiles: false as const,
     }
   })
-  ipcMain.handle('plugin:install', () => {
-    if (!selectedPlugin) throw new Error('Choose a valid rlcenter_career.dll before approving the copy. Nothing was written.')
+  const installApprovedPlugin = (source: string) => {
     if (process.platform !== 'win32' || !process.env.APPDATA) {
       throw new Error('This process has no BakkesMod plugins folder. Nothing was copied.')
     }
-    return installCareerPlugin({
-      sourcePath: selectedPlugin,
+    const installed = installCareerPlugin({
+      sourcePath: source,
       pluginsDir: path.join(process.env.APPDATA, 'bakkesmod', 'bakkesmod', 'plugins'),
       approved: true,
     })
+    careerLog(installed.detail)
+    return installed
+  }
+  ipcMain.handle('plugin:previewBundled', () => {
+    const source = bundledDll()
+    if (!source) throw new Error('This build does not include rlcenter_career.dll. Nothing was copied.')
+    const bytes = readFileSync(source)
+    const inspected = inspectPluginFile(bytes)
+    return {
+      fileName: path.basename(source),
+      source,
+      bytes: bytes.length,
+      detail: inspected.detail,
+      destination: pluginDestination(),
+      copiesFiles: false as const,
+    }
+  })
+  ipcMain.handle('plugin:installBundled', (_event, approved: boolean) => {
+    if (approved !== true) throw new Error('The copy was not approved. Nothing was written.')
+    const source = bundledDll()
+    if (!source) throw new Error('This build does not include rlcenter_career.dll. Nothing was copied.')
+    return installApprovedPlugin(source)
+  })
+  ipcMain.handle('plugin:install', (_event, approved: boolean) => {
+    if (approved !== true) throw new Error('The copy was not approved. Nothing was written.')
+    if (!selectedPlugin) throw new Error('Choose a valid rlcenter_career.dll before approving the copy. Nothing was written.')
+    return installApprovedPlugin(selectedPlugin)
   })
   const offlinePlan = (careerId: string) => {
     const career = getCareer(db, careerId)
@@ -773,19 +859,36 @@ app.whenReady().then(() => {
     if (!fixture) throw new Error('No scheduled match is saved.')
     const human = listPeople(db, careerId).find((person) => person.kind === 'created' && person.starterSlot !== null)
     if (!human) throw new Error('The created career player is not in the starting three.')
-    const session = careerBridge.arm({ careerId, fixtureId: fixture.id })
-    const root = process.env.APPDATA
-    if (!root) throw new Error('APPDATA is not set, so the plugin session was not written.')
-    mkdirSync(path.join(root, 'bakkesmod'), { recursive: true })
-    writeFileSync(
-      path.join(root, 'bakkesmod', 'rlcenter_session.json'),
-      JSON.stringify({ token: session.token, sessionId: session.sessionId, fixtureId: session.fixtureId, playerName: human.displayName }),
-    )
+    const session = careerBridge.arm({ careerId, fixtureId: fixture.id, playerName: human.displayName })
+    const file = sessionFile()
+    if (!file) {
+      careerBridge.disarm()
+      throw new Error('APPDATA is not set, so the plugin session was not written.')
+    }
+    try {
+      writeSecretFile(
+        file,
+        JSON.stringify({
+          token: session.token,
+          sessionId: session.sessionId,
+          fixtureId: session.fixtureId,
+          playerName: human.displayName,
+          expiresAt: session.expiresAt,
+        }),
+      )
+    } catch (error) {
+      careerBridge.disarm()
+      removeSecretFile(file)
+      careerLog(error instanceof Error ? error.message : 'The match session file could not be protected.')
+      throw new Error('The match session file could not be protected. The match was not armed.')
+    }
+    careerLog(`Match session armed for fixture ${fixture.id}. The token was not logged.`)
     return {
       armed: true,
       launched: false as const,
       fixtureId: fixture.id,
-      detail: 'The match session is armed. The plugin authenticates before this step. Rocket League and RLBot were not launched by this build.',
+      detail:
+        'Match Ready. The plugin can pick up this session on the open connection. This build does not launch Rocket League or RLBot. Finish the offline match, then return here. A score is saved only after match-start and match-result.',
     }
   })
   ipcMain.handle('bridge:mock', (_event, id: string) => runMockBridge(db, String(id)))
@@ -812,6 +915,9 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+  removeSecretFile(connectionFile())
+  removeSecretFile(sessionFile())
+  careerLog('Connection and match files were removed on exit.')
   void activeBridge?.stop()
 })
 
