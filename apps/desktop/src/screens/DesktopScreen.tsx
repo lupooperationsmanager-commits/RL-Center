@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ROLE_LABEL, SIMULATION_TRAIT_LABEL, canEditLineup, canSpendClubMoney, formatMoney } from '@rl-center/domain'
+import { ROLE_LABEL, SIMULATION_TRAIT_LABEL, canEditLineup, canPlayMatch, canSpendClubMoney, formatMoney, moraleAdjustedChemistry, teamChemistry, type PlayStyle } from '@rl-center/domain'
 import type { BoardDecision, Career, CareerEvent, Conversation, Finance, Fixture, Notice, PaymentRecord, Person, SeasonRecord, StandingHistoryRecord, StandingRecord, TrophyRecord } from '../api'
 import { api } from '../api'
 import { DESKTOP_APPS, crlMarkUrl, rlcsMarkUrl, wallpaperUrl, type DesktopAppId } from '../branding'
@@ -31,6 +31,7 @@ export function DesktopScreen({
   const [decisions, setDecisions] = useState<BoardDecision[]>([])
   const [threads, setThreads] = useState<Conversation[]>([])
   const [events, setEvents] = useState<CareerEvent[]>([])
+  const [matchOpen, setMatchOpen] = useState(false)
   const [profileId, setProfileId] = useState<string | null>(null)
   const [appId, setAppId] = useState<DesktopAppId | null>(initialApp)
   const [notice, setNotice] = useState<string | null>(null)
@@ -175,7 +176,17 @@ export function DesktopScreen({
           <button type="button" className="ghost" onClick={() => setAppId(null)}>
             Back to desktop
           </button>
-          {appId === 'home' ? (
+          {appId === 'home' && matchOpen ? (
+            <MatchCenter
+              career={career}
+              people={people}
+              fixtures={fixtures}
+              standings={standings}
+              onClose={() => setMatchOpen(false)}
+              onChanged={() => void reload()}
+            />
+          ) : null}
+          {appId === 'home' && !matchOpen ? (
             <HomeApp
               career={career}
               days={days}
@@ -189,6 +200,7 @@ export function DesktopScreen({
               history={history}
               onAdvance={() => void advance()}
               onSimulate={() => void simulate()}
+              onOpenMatch={() => setMatchOpen(true)}
               onRollover={async () => {
                 await api().rolloverSeason(career.id)
                 await reload()
@@ -252,7 +264,9 @@ export function DesktopScreen({
             {nextFixture ? (
               <p>
                 {formatCareerDay(nextFixture.matchDay)} vs {nextFixture.opponentName}
-                {nextFixture.status === 'simulated' ? ` · ${nextFixture.yourScore}-${nextFixture.opponentScore} simulated` : ''}
+                {nextFixture.status === 'simulated'
+                  ? ` · ${nextFixture.yourScore}-${nextFixture.opponentScore} ${nextFixture.resultSource === 'mock_bridge' ? 'mock bridge' : 'simulated'}`
+                  : ''}
               </p>
             ) : (
               <p>No scheduled match.</p>
@@ -323,6 +337,7 @@ function HomeApp({
   history,
   onAdvance,
   onSimulate,
+  onOpenMatch,
   onRollover,
 }: {
   career: Career
@@ -337,6 +352,7 @@ function HomeApp({
   history: StandingHistoryRecord[]
   onAdvance: () => void
   onSimulate: () => void
+  onOpenMatch: () => void
   onRollover: () => Promise<void>
 }) {
   const scorers = [...people].sort((left, right) => right.goals - left.goals).slice(0, 3)
@@ -368,9 +384,14 @@ function HomeApp({
               <p className="money-note">No confirmed roster is stored for this opponent.</p>
             )}
             {fixture.status === 'scheduled' ? (
-              <button type="button" className="primary" onClick={onSimulate}>
-                Simulate this match
-              </button>
+              <div className="slot-row">
+                <button type="button" className="primary" data-testid="open-match" onClick={onOpenMatch}>
+                  Open match center
+                </button>
+                <button type="button" onClick={onSimulate}>
+                  Simulate this match
+                </button>
+              </div>
             ) : null}
           </>
         ) : (
@@ -453,6 +474,122 @@ function HomeApp({
   )
 }
 
+function MatchCenter({
+  career,
+  people,
+  fixtures,
+  standings,
+  onClose,
+  onChanged,
+}: {
+  career: Career
+  people: Person[]
+  fixtures: Fixture[]
+  standings: StandingRecord[]
+  onClose: () => void
+  onChanged: () => void
+}) {
+  const [connection, setConnection] = useState<{ playReady: boolean; probes: Array<{ name: string; status: string; detail: string }> } | null>(null)
+  const [focusId, setFocusId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    void api().connectionStatus().then(setConnection).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The connection check failed.'))
+  }, [])
+  const scheduled =
+    fixtures.find((item) => item.status === 'scheduled' && involvesCareer(item, career.teamId)) ??
+    fixtures.find((item) => item.status === 'scheduled') ??
+    null
+  const fixture = fixtures.find((item) => item.id === focusId) ?? scheduled
+  const starters = people.filter((person) => person.starterSlot !== null && person.kind !== 'staff').sort((left, right) => (left.starterSlot ?? 0) - (right.starterSlot ?? 0))
+  const chemistry = moraleAdjustedChemistry(
+    teamChemistry(starters.map((person) => person.playstyle as PlayStyle)),
+    starters.map((person) => person.morale ?? 70),
+  )
+  const row = standings.find((item) => item.teamId === career.teamId)
+  const playable = canPlayMatch(career.role)
+  const plugin = connection?.probes.find((probe) => probe.name === 'RL center plugin')
+  const source =
+    fixture?.resultSource === 'mock_bridge'
+      ? 'Mock bridge. Not a Rocket League match.'
+      : fixture?.status === 'simulated'
+        ? 'Career simulation. Not a Rocket League match.'
+        : 'Scheduled. No result is saved.'
+  return (
+    <section className="panel match-center">
+      <div className="squad-head">
+        <h2>Match center</h2>
+        <button type="button" onClick={onClose}>Close</button>
+      </div>
+      <p>{fixture ? `${fixture.matchDay} · ${fixture.opponentName}` : 'No match is scheduled.'}</p>
+      <p className="money-note">{fixture?.round === 'final' ? 'Grand final' : fixture?.round === 'semi' ? 'Semifinal' : 'Regular season'} · {career.event}</p>
+      <div className="score-hero">
+        <strong>{fixture?.yourScore ?? '–'}</strong>
+        <span>{career.teamName}</span>
+        <strong>{fixture?.opponentScore ?? '–'}</strong>
+        <span>{fixture?.opponentName ?? 'Opponent'}</span>
+      </div>
+      <p>{source}</p>
+      {connection && !connection.playReady ? <p className="money-note">Play Match stays off. {plugin?.detail}</p> : null}
+      <div className="slot-row">
+        <button type="button" className="primary" data-testid="play-match" disabled={!connection?.playReady}>
+          Play Match in Rocket League
+        </button>
+        {fixture?.status === 'scheduled' ? (
+          <button
+            type="button"
+            onClick={() => {
+              setError(null)
+              void api()
+                .simulateFixture(career.id)
+                .then((played) => {
+                  setFocusId(played.id)
+                  onChanged()
+                })
+                .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The match was not simulated.'))
+            }}
+          >
+            Simulate Match
+          </button>
+        ) : null}
+        {playable && fixture?.status === 'scheduled' ? (
+          <button
+            type="button"
+            data-testid="mock-bridge"
+            onClick={() => {
+              setError(null)
+              void api()
+                .runMockBridge(career.id)
+                .then((played) => {
+                  setFocusId(played.id)
+                  onChanged()
+                })
+                .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The mock bridge did not record a result.'))
+            }}
+          >
+            Run mock bridge test
+          </button>
+        ) : null}
+      </div>
+      <div className="starter-desk">
+        {starters.map((person) => (
+          <article key={person.id}>
+            <Portrait name={person.displayName} src={person.portraitDataUrl} size={72} />
+            <strong>{person.displayName}</strong>
+            <span>OVR {person.ovr}</span>
+            <span>{person.goals} goals · {person.assists} assists · {person.saves} saves · {person.shots} shots</span>
+          </article>
+        ))}
+      </div>
+      <p>Chemistry {chemistry ?? '—'} · Table {row ? `${row.points} pts from ${row.played} played` : 'no row yet'}</p>
+      {fixture?.opponentPlayers && fixture.opponentPlayers.length > 0 ? (
+        <p className="money-note">Opposition snapshot: {fixture.opponentPlayers.join(', ')}. Not a confirmed match-day lineup.</p>
+      ) : null}
+      {!playable ? <p className="money-note">This role can simulate a match and cannot file a played result.</p> : null}
+      {error ? <p className="error">{error}</p> : null}
+    </section>
+  )
+}
+
 function NewsApp({ events, people, onOpen }: { events: CareerEvent[]; people: Person[]; onOpen: (personId: string) => void }) {
   return (
     <section className="panel">
@@ -492,7 +629,9 @@ function ChatsApp({
   people: Person[]
   onReply: (conversationId: string, choice: string) => Promise<void>
 }) {
-  const thread = threads[0] ?? null
+  const preferredId = people.find((person) => person.starterSlot === 2)?.id ?? threads[0]?.personId ?? null
+  const [selectedId, setSelectedId] = useState<string | null>(preferredId)
+  const thread = threads.find((item) => item.personId === selectedId) ?? threads.find((item) => item.personId === preferredId) ?? threads[0] ?? null
   const speaker = people.find((person) => person.id === thread?.personId) ?? null
   const [error, setError] = useState<string | null>(null)
   const allowed = canEditLineup(career.role)
@@ -508,6 +647,13 @@ function ChatsApp({
   return (
     <section className="panel">
       <h2>Team Chats</h2>
+      <div className="slot-row">
+        {threads.map((item) => (
+          <button key={item.id} type="button" aria-pressed={item.id === thread?.id} onClick={() => setSelectedId(item.personId)}>
+            {item.personName}
+          </button>
+        ))}
+      </div>
       {speaker ? (
         <p>
           {speaker.displayName} · Morale {speaker.morale ?? 70} · Relationship with management {speaker.relationshipManagement ?? 60}
@@ -533,6 +679,9 @@ function ChatsApp({
         <div className="slot-row">
           <button type="button" data-testid="chat-promise" onClick={() => void choose('promise_start')}>
             You start the next match
+          </button>
+          <button type="button" data-testid="chat-training" onClick={() => void choose('promise_training')}>
+            We will train with you this week
           </button>
           <button type="button" data-testid="chat-bench" onClick={() => void choose('bench_this_week')}>
             You'll stay on the bench this week

@@ -1,0 +1,211 @@
+export const PROTOCOL_VERSION = 1
+export const BRIDGE_HOST = '127.0.0.1'
+export const BRIDGE_PORT = 27401
+
+export type BridgePlayerLine = {
+  name: string
+  goals: number
+  assists: number
+  saves: number
+  shots: number
+}
+
+export type BridgeMessage =
+  | { type: 'hello'; protocolVersion: number; token: string }
+  | { type: 'heartbeat'; sequence: number }
+  | { type: 'match-start'; eventId: string; sequence: number; fixtureId: string }
+  | { type: 'match-update'; eventId: string; sequence: number; fixtureId: string; yourScore: number; opponentScore: number }
+  | { type: 'match-result'; eventId: string; sequence: number; fixtureId: string; yourScore: number; opponentScore: number; players: BridgePlayerLine[] }
+  | { type: 'match-cancel'; eventId: string; sequence: number; fixtureId: string; reason: string }
+
+export type BridgeOutcome =
+  | { status: 'pending'; fixtureId: string; eventIds: string[] }
+  | { status: 'result'; fixtureId: string; yourScore: number; opponentScore: number; players: BridgePlayerLine[]; eventIds: string[] }
+  | { status: 'cancelled'; fixtureId: string; reason: string; eventIds: string[] }
+  | { status: 'rejected'; reason: string }
+
+export type ConnectionProbe = {
+  name: string
+  status: 'missing' | 'not_checked' | 'mock'
+  detail: string
+}
+
+const TOKEN = /^[A-Za-z0-9]{16,64}$/
+
+function score(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value <= 20
+}
+
+function linesAreConsistent(yourScore: number, players: BridgePlayerLine[]): string | null {
+  if (players.length < 1 || players.length > 3) return 'A result needs one to three named players.'
+  const names = new Set<string>()
+  let goals = 0
+  let assists = 0
+  for (const player of players) {
+    const name = player.name.trim()
+    if (name.length < 1 || names.has(name)) return 'Each result player needs a unique name.'
+    names.add(name)
+    if (!score(player.goals) || !score(player.assists) || !score(player.saves) || !score(player.shots)) return 'Player statistics must be integers from 0 to 20.'
+    if (player.shots < player.goals) return 'Shots cannot be lower than goals.'
+    if (player.assists > yourScore) return 'Assists cannot exceed the team score.'
+    goals += player.goals
+    assists += player.assists
+  }
+  if (goals !== yourScore) return 'Player goals must add up to the team score.'
+  if (assists > yourScore) return 'Assists cannot exceed the team score.'
+  return null
+}
+
+/** Accept a localhost plugin session. A rejected session changes nothing by itself. */
+export function reduceBridge(messages: BridgeMessage[], expectedToken: string): BridgeOutcome {
+  if (!TOKEN.test(expectedToken)) return { status: 'rejected', reason: 'The session token is missing.' }
+  const hello = messages[0]
+  if (!hello || hello.type !== 'hello') return { status: 'rejected', reason: 'The session did not start with hello.' }
+  if (hello.protocolVersion !== PROTOCOL_VERSION) return { status: 'rejected', reason: 'The plugin protocol version is not supported.' }
+  if (hello.token !== expectedToken) return { status: 'rejected', reason: 'The plugin token was rejected.' }
+  let sequence = 0
+  let fixtureId: string | null = null
+  let phase: 'idle' | 'live' | 'done' = 'idle'
+  const seen = new Set<string>()
+  const eventIds: string[] = []
+  let outcome: BridgeOutcome = { status: 'pending', fixtureId: '', eventIds }
+  for (const message of messages.slice(1)) {
+    if (phase === 'done') return { status: 'rejected', reason: 'The session already finished.' }
+    if (message.type === 'hello') return { status: 'rejected', reason: 'Hello was repeated.' }
+    if (!Number.isInteger(message.sequence) || message.sequence !== sequence + 1) {
+      return { status: 'rejected', reason: 'The event sequence is out of order.' }
+    }
+    sequence = message.sequence
+    if (message.type === 'heartbeat') continue
+    if (!message.eventId || seen.has(message.eventId)) return { status: 'rejected', reason: 'The event id was already used.' }
+    seen.add(message.eventId)
+    eventIds.push(message.eventId)
+    if (message.type === 'match-start') {
+      if (phase !== 'idle') return { status: 'rejected', reason: 'The match already started.' }
+      if (!message.fixtureId) return { status: 'rejected', reason: 'The fixture id is missing.' }
+      phase = 'live'
+      fixtureId = message.fixtureId
+      outcome = { status: 'pending', fixtureId, eventIds: [...eventIds] }
+      continue
+    }
+    if (phase !== 'live' || !fixtureId || message.fixtureId !== fixtureId) {
+      return { status: 'rejected', reason: 'The event does not belong to the open match.' }
+    }
+    if (message.type === 'match-update') {
+      if (!score(message.yourScore) || !score(message.opponentScore)) return { status: 'rejected', reason: 'The score is not valid.' }
+      continue
+    }
+    if (message.type === 'match-cancel') {
+      phase = 'done'
+      outcome = { status: 'cancelled', fixtureId, reason: message.reason.slice(0, 160) || 'Cancelled', eventIds: [...eventIds] }
+      continue
+    }
+    if (message.type === 'match-result') {
+      if (!score(message.yourScore) || !score(message.opponentScore)) return { status: 'rejected', reason: 'The score is not valid.' }
+      const stats = linesAreConsistent(message.yourScore, message.players)
+      if (stats) return { status: 'rejected', reason: stats }
+      phase = 'done'
+      outcome = {
+        status: 'result',
+        fixtureId,
+        yourScore: message.yourScore,
+        opponentScore: message.opponentScore,
+        players: message.players.map((player) => ({ ...player, name: player.name.trim() })),
+        eventIds: [...eventIds],
+      }
+    }
+  }
+  return outcome.status === 'pending' ? { ...outcome, eventIds: [...eventIds] } : outcome
+}
+
+export function mockMatchScript(input: {
+  token: string
+  fixtureId: string
+  yourScore: number
+  opponentScore: number
+  players: BridgePlayerLine[]
+  nonce?: string
+}): BridgeMessage[] {
+  const nonce = input.nonce ?? 'once'
+  return [
+    { type: 'hello', protocolVersion: PROTOCOL_VERSION, token: input.token },
+    { type: 'match-start', eventId: `${input.fixtureId}:${nonce}:start`, sequence: 1, fixtureId: input.fixtureId },
+    { type: 'heartbeat', sequence: 2 },
+    {
+      type: 'match-result',
+      eventId: `${input.fixtureId}:${nonce}:result`,
+      sequence: 3,
+      fixtureId: input.fixtureId,
+      yourScore: input.yourScore,
+      opponentScore: input.opponentScore,
+      players: input.players,
+    },
+  ]
+}
+
+export function mockCancelScript(token: string, fixtureId: string, nonce = 'cancel'): BridgeMessage[] {
+  return [
+    { type: 'hello', protocolVersion: PROTOCOL_VERSION, token },
+    { type: 'match-start', eventId: `${fixtureId}:${nonce}:start`, sequence: 1, fixtureId },
+    { type: 'match-cancel', eventId: `${fixtureId}:${nonce}:cancel`, sequence: 2, fixtureId, reason: 'The plugin disconnected.' },
+  ]
+}
+
+/**
+ * Play Match stays off unless a Windows machine reports a live plugin handshake.
+ * A mock handshake never counts as that live handshake.
+ */
+export function probeConnections(input: {
+  platform: string
+  launcher: string
+  rocketLeagueFound: boolean
+  bakkesModFound: boolean
+  pluginHandshake: 'none' | 'mock' | 'live'
+}): { probes: ConnectionProbe[]; playReady: boolean } {
+  const windows = input.platform === 'win32'
+  const playReady = windows && (input.launcher === 'steam' || input.launcher === 'epic') && input.rocketLeagueFound && input.bakkesModFound && input.pluginHandshake === 'live'
+  return {
+    playReady,
+    probes: [
+      {
+        name: 'Rocket League',
+        status: windows ? (input.rocketLeagueFound ? 'not_checked' : 'missing') : 'not_checked',
+        detail: windows
+          ? input.rocketLeagueFound
+            ? 'A path was supplied. Launch has not been verified from this process.'
+            : 'No Rocket League executable was confirmed.'
+          : 'This session is not Windows. Rocket League was not launched or verified.',
+      },
+      {
+        name: 'BakkesMod',
+        status: windows && input.bakkesModFound ? 'not_checked' : windows ? 'missing' : 'not_checked',
+        detail: windows && input.bakkesModFound ? 'BakkesMod was found. The plugin handshake is separate.' : 'BakkesMod was not confirmed.',
+      },
+      {
+        name: 'RL center plugin',
+        status: input.pluginHandshake === 'mock' ? 'mock' : 'not_checked',
+        detail:
+          input.pluginHandshake === 'live'
+            ? 'A live handshake was reported by the caller. This repository build has not demonstrated that handshake.'
+            : input.pluginHandshake === 'mock'
+              ? 'Mock bridge only. rlcenter_career.dll is not loaded and port 27401 is not open.'
+              : 'rlcenter_career.dll is not loaded. The BakkesMod SDK is not in this repository, so the DLL was not built.',
+      },
+      {
+        name: 'RLBot',
+        status: 'not_checked',
+        detail: 'RLBot has not been verified.',
+      },
+      {
+        name: 'Replay folder',
+        status: 'not_checked',
+        detail: 'No replay directory has been scanned.',
+      },
+      {
+        name: 'LAN',
+        status: 'not_checked',
+        detail: 'Two computers have not joined a session. A shared public IP is not a connection.',
+      },
+    ],
+  }
+}

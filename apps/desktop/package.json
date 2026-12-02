@@ -14,6 +14,7 @@
     "start": "npm run build && electron ."
   },
   "dependencies": {
+    "@rl-center/bridge-protocol": "0.1.0",
     "@rl-center/database": "0.1.0",
     "@rl-center/domain": "0.1.0",
     "react": "^19.1.1",

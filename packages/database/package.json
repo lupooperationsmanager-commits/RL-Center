@@ -5,5 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@rl-center/bridge-protocol": "0.1.0",
+    "@rl-center/domain": "0.1.0"
   }
 }

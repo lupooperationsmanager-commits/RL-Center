@@ -20,6 +20,7 @@ import {
   canEditLineup,
   canEditPersonRating,
   canOfferContract,
+  canPlayMatch,
   canSetTactic,
   canSpendClubMoney,
   developmentSteps,
@@ -41,6 +42,7 @@ import {
   type PlayStyle,
   type SeriesLength,
 } from '@rl-center/domain'
+import { mockCancelScript, mockMatchScript, reduceBridge } from '@rl-center/bridge-protocol'
 
 export type RosterTeam = {
   sheet: string
@@ -405,6 +407,26 @@ function migrate(db: DatabaseSync): void {
       detail TEXT NOT NULL,
       recorded_on TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS plugin_events (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      fixture_id TEXT NOT NULL,
+      event_id TEXT NOT NULL UNIQUE,
+      sequence INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      source TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS car_presets (
+      person_id TEXT PRIMARY KEY REFERENCES people(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      paint TEXT NOT NULL,
+      wheels TEXT NOT NULL,
+      boost TEXT NOT NULL,
+      trail TEXT NOT NULL,
+      goal_explosion TEXT NOT NULL,
+      force_team_decal INTEGER NOT NULL DEFAULT 0 CHECK (force_team_decal = 0),
+      provenance TEXT NOT NULL
+    );
   `)
   const existing = db.prepare('SELECT version FROM schema_migrations WHERE version = 1').get()
   if (!existing) {
@@ -434,6 +456,10 @@ function migrate(db: DatabaseSync): void {
   if (!version7) {
     db.prepare('INSERT INTO schema_migrations (version) VALUES (7)').run()
   }
+  const version8 = db.prepare('SELECT version FROM schema_migrations WHERE version = 8').get()
+  if (!version8) {
+    db.prepare('INSERT INTO schema_migrations (version) VALUES (8)').run()
+  }
   ensureColumn(db, 'accounts', 'person_id', 'ALTER TABLE accounts ADD COLUMN person_id TEXT')
   ensureColumn(db, 'people', 'shots', 'ALTER TABLE people ADD COLUMN shots INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'people', 'editor_player_id', 'ALTER TABLE people ADD COLUMN editor_player_id TEXT')
@@ -452,6 +478,7 @@ function migrate(db: DatabaseSync): void {
   ensureColumn(db, 'fixtures', 'home_team_id', 'ALTER TABLE fixtures ADD COLUMN home_team_id TEXT')
   ensureColumn(db, 'fixtures', 'home_team_name', 'ALTER TABLE fixtures ADD COLUMN home_team_name TEXT')
   ensureColumn(db, 'fixtures', 'round', `ALTER TABLE fixtures ADD COLUMN round TEXT NOT NULL DEFAULT 'group'`)
+  ensureColumn(db, 'fixtures', 'result_source', 'ALTER TABLE fixtures ADD COLUMN result_source TEXT')
   repairFinanceAccounts(db)
 }
 
@@ -756,6 +783,7 @@ export type FixtureRecord = {
   status: 'scheduled' | 'simulated'
   yourScore: number | null
   opponentScore: number | null
+  resultSource: string | null
 }
 
 export type NotificationRecord = {
@@ -1019,11 +1047,13 @@ export function getPerson(db: DatabaseSync, careerId: string, personId: string):
 export function setStarter(db: DatabaseSync, careerId: string, personId: string, slot: 0 | 1 | 2): PersonRecord {
   const career = getCareer(db, careerId)
   if (!career) throw new Error('Career was not found.')
-  if (!canEditLineup(career.role)) {
-    throw new Error('This role can view the squad but cannot change the lineup.')
-  }
   const person = getPerson(db, careerId, personId)
   if (!person) throw new Error('Player was not found.')
+  if (career.role === 'road_to_champion') {
+    if (person.kind !== 'created') throw new Error('This role can view the squad but cannot change the lineup.')
+  } else if (!canEditLineup(career.role)) {
+    throw new Error('This role can view the squad but cannot change the lineup.')
+  }
   db.prepare('UPDATE people SET starter_slot = NULL WHERE career_id = ? AND starter_slot = ?').run(careerId, slot)
   db.prepare('UPDATE people SET starter_slot = NULL WHERE id = ? AND starter_slot IS NOT NULL').run(personId)
   db.prepare('UPDATE people SET starter_slot = ? WHERE id = ?').run(slot, personId)
@@ -1081,6 +1111,7 @@ export function listFixtures(db: DatabaseSync, careerId: string): FixtureRecord[
     status: 'scheduled' | 'simulated'
     your_score: number | null
     opponent_score: number | null
+    result_source: string | null
   }>
   return rows.map((row) => ({
     id: row.id,
@@ -1094,6 +1125,7 @@ export function listFixtures(db: DatabaseSync, careerId: string): FixtureRecord[
     status: row.status,
     yourScore: row.your_score,
     opponentScore: row.opponent_score,
+    resultSource: row.result_source ?? null,
   }))
 }
 
@@ -1172,11 +1204,12 @@ function resolveUserMatch(db: DatabaseSync, career: CareerRecord, fixture: Fixtu
     ? Math.round(starters.reduce((sum, person) => sum + person.ovr, 0) / starters.length)
     : 60
   const score = simulateScore(yourOvr, estimateOvr(fixture.opponentName), `${career.id}:${fixture.id}`)
-  db.prepare(`UPDATE fixtures SET status = 'simulated', your_score = ?, opponent_score = ? WHERE id = ?`).run(
+  db.prepare(`UPDATE fixtures SET status = 'simulated', your_score = ?, opponent_score = ?, result_source = 'simulated' WHERE id = ?`).run(
     score.yours,
     score.opponent,
     fixture.id,
   )
+  settleKind(db, career, 'training', () => false)
   const won = score.yours > score.opponent
   awardUserStats(db, starters, score.yours, score.opponent, `${career.id}:${fixture.id}`, won)
   if (won) developStarters(db, career.id)
@@ -1206,7 +1239,7 @@ function resolveNeutral(db: DatabaseSync, career: CareerRecord, fixture: Fixture
   const homeName = fixture.homeTeamName ?? 'Home'
   const score = simulateScore(estimateOvr(homeName), estimateOvr(fixture.opponentName), `${career.id}:${fixture.id}`)
   const homeScore = score.yours >= score.opponent ? score.yours : score.yours + 1
-  db.prepare(`UPDATE fixtures SET status = 'simulated', your_score = ?, opponent_score = ? WHERE id = ?`).run(
+  db.prepare(`UPDATE fixtures SET status = 'simulated', your_score = ?, opponent_score = ?, result_source = 'simulated' WHERE id = ?`).run(
     homeScore,
     score.opponent,
     fixture.id,
@@ -1306,6 +1339,7 @@ export function runTraining(db: DatabaseSync, careerId: string): CareerRecord {
     createdOn: career.currentDay,
     key: `training:${careerId}:${career.currentDay}`,
   })
+  settleKind(db, career, 'training', (person) => person.starterSlot !== null)
   return career
 }
 
@@ -1716,6 +1750,7 @@ function crownChampion(db: DatabaseSync, career: CareerRecord, season: SeasonRec
     career.currentDay,
     'in_universe_generated',
   )
+  settleKind(db, career, 'objective', () => winner.id === career.teamId)
 }
 
 export function rolloverSeason(db: DatabaseSync, careerId: string): SeasonRecord {
@@ -2189,6 +2224,7 @@ export function offerContract(db: DatabaseSync, careerId: string, personId: stri
     }
     const id = insertContractRow(db, career, personId, terms, 'offered', 'offered', null)
     activateContract(db, career, id, terms.monthlySalaryCents, terms)
+    closeExpectation(db, career, personId, 'contract', true)
     db.exec('COMMIT')
     return readContract(db, careerId, id)
   } catch (error) {
@@ -2288,6 +2324,7 @@ export function releaseContract(db: DatabaseSync, careerId: string, contractId: 
   if (contract.status !== 'active') throw new Error('Only an active contract can be released.')
   db.prepare(`UPDATE contracts SET status = 'released' WHERE id = ?`).run(contractId)
   db.prepare(`UPDATE scheduled_payments SET status = 'cancelled' WHERE contract_id = ? AND status IN ('scheduled', 'contingent')`).run(contractId)
+  closeExpectation(db, career, contract.personId, 'contract', false)
   db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
     randomUUID(),
     careerId,
@@ -2981,6 +3018,7 @@ export function signTransfer(
     )
     const contractId = insertContractRow(db, career, personId, terms, 'offered', 'offered', null)
     activateContract(db, career, contractId, terms.monthlySalaryCents, terms)
+    closeExpectation(db, career, personId, 'transfer', true)
     settleDueUnlocked(db, careerId)
     const openSlot = [0, 1, 2].find((slot) => !listPeople(db, careerId).some((person) => person.starterSlot === slot))
     const slot = openSlot ?? 2
@@ -3109,38 +3147,42 @@ function shiftConfidence(db: DatabaseSync, careerId: string, delta: number): voi
   db.prepare('UPDATE careers SET board_confidence = MAX(0, MIN(100, board_confidence + ?)) WHERE id = ?').run(delta, careerId)
 }
 
-function settlePlayingTime(db: DatabaseSync, career: CareerRecord): void {
+function settleKind(db: DatabaseSync, career: CareerRecord, kind: string, keptFor: (person: PersonRecord) => boolean | null): void {
   const open = db
-    .prepare(`SELECT id, person_id, conversation_id FROM expectations WHERE career_id = ? AND kind = 'playing_time' AND status = 'open'`)
-    .all(career.id) as Array<{ id: string; person_id: string; conversation_id: string | null }>
+    .prepare(`SELECT id, person_id, conversation_id FROM expectations WHERE career_id = ? AND kind = ? AND status = 'open'`)
+    .all(career.id, kind) as Array<{ id: string; person_id: string; conversation_id: string | null }>
   for (const row of open) {
     const person = getPerson(db, career.id, row.person_id)
     if (!person) continue
-    const kept = person.starterSlot !== null
-    const outcome = promiseOutcome(kept)
+    const kept = keptFor(person)
+    if (kept === null) continue
+    const outcome = kind === 'playing_time'
+      ? promiseOutcome(kept)
+      : kept
+        ? { moraleDelta: 4, relationshipDelta: 2, confidenceDelta: 1, note: 'The training promise was kept.' }
+        : { moraleDelta: -4, relationshipDelta: -3, confidenceDelta: -1, note: 'The training promise was broken once.' }
     applyMorale(db, person, outcome.moraleDelta, outcome.relationshipDelta)
     db.prepare(`UPDATE expectations SET status = ?, note = ? WHERE id = ?`).run(kept ? 'kept' : 'broken', outcome.note, row.id)
     shiftConfidence(db, career.id, outcome.confidenceDelta)
     db.prepare(
       `INSERT INTO board_decisions (id, career_id, kind, status, amount_cents, note, created_on, decided_on)
-       VALUES (?, ?, 'playing_time', ?, 0, ?, ?, ?)`,
-    ).run(randomUUID(), career.id, kept ? 'kept' : 'broken', outcome.note, career.currentDay, career.currentDay)
+       VALUES (?, ?, ?, ?, 0, ?, ?, ?)`,
+    ).run(randomUUID(), career.id, kind, kept ? 'kept' : 'broken', outcome.note, career.currentDay, career.currentDay)
     if (row.conversation_id) {
       db.prepare(
         `INSERT INTO messages (id, conversation_id, career_id, sender_kind, sender_name, body, created_on)
          VALUES (?, ?, ?, 'coach', 'Head coach', ?, ?)`,
       ).run(randomUUID(), row.conversation_id, career.id, outcome.note, career.currentDay)
     }
-    recordEvent(db, {
-      careerId: career.id,
-      kind: 'promise',
-      subjectId: person.id,
-      headline: kept ? `${person.displayName} started as promised` : `${person.displayName} was left out`,
-      body: `${outcome.note} Simulated career story.`,
-      createdOn: career.currentDay,
-      key: `promise:${row.id}`,
-    })
   }
+}
+
+function settlePlayingTime(db: DatabaseSync, career: CareerRecord): void {
+  settleKind(db, career, 'playing_time', (person) => person.starterSlot !== null)
+}
+
+function closeExpectation(db: DatabaseSync, career: CareerRecord, personId: string, kind: string, kept: boolean): void {
+  settleKind(db, career, kind, (person) => (person.id === personId ? kept : null))
 }
 
 export type CareerEvent = {
@@ -3212,41 +3254,32 @@ export type ConversationRecord = {
 }
 
 function ensurePlayingTimeChat(db: DatabaseSync, careerId: string): void {
-  const existing = db.prepare('SELECT id FROM conversations WHERE career_id = ? AND topic = ?').get(careerId, 'playing_time')
-  if (existing) return
   const career = getCareer(db, careerId)
   if (!career) return
-  const speaker = listPeople(db, careerId).find((person) => person.starterSlot === 2 && person.kind !== 'staff')
-    ?? listPeople(db, careerId).find((person) => person.kind !== 'staff')
-  if (!speaker) return
-  const id = randomUUID()
-  try {
+  for (const speaker of listPeople(db, careerId).filter((person) => person.kind !== 'staff')) {
+    const topic = `playing_time:${speaker.id}`
+    const existing = db.prepare('SELECT id FROM conversations WHERE career_id = ? AND topic = ?').get(careerId, topic)
+    if (existing) continue
+    const id = randomUUID()
+    try {
+      db.prepare(
+        `INSERT INTO conversations (id, career_id, person_id, topic, status, created_on) VALUES (?, ?, ?, ?, 'open', ?)`,
+      ).run(id, careerId, speaker.id, topic, career.currentDay)
+    } catch {
+      continue
+    }
     db.prepare(
-      `INSERT INTO conversations (id, career_id, person_id, topic, status, created_on) VALUES (?, ?, ?, 'playing_time', 'open', ?)`,
-    ).run(id, careerId, speaker.id, career.currentDay)
-  } catch {
-    return
+      `INSERT INTO messages (id, conversation_id, career_id, sender_kind, sender_name, body, created_on)
+       VALUES (?, ?, ?, 'player', ?, ?, ?)`,
+    ).run(
+      randomUUID(),
+      id,
+      careerId,
+      speaker.displayName,
+      `${speaker.displayName} asks to start the next match. Can you keep me in the lineup?`,
+      career.currentDay,
+    )
   }
-  db.prepare(
-    `INSERT INTO messages (id, conversation_id, career_id, sender_kind, sender_name, body, created_on)
-     VALUES (?, ?, ?, 'player', ?, ?, ?)`,
-  ).run(
-    randomUUID(),
-    id,
-    careerId,
-    speaker.displayName,
-    `${speaker.displayName} asks to start the next match. Can you keep me in the lineup?`,
-    career.currentDay,
-  )
-  recordEvent(db, {
-    careerId,
-    kind: 'chat',
-    subjectId: speaker.id,
-    headline: `${speaker.displayName} asked to start`,
-    body: 'Simulated career message. The player asked to start the next match. This is not a sourced interview.',
-    createdOn: career.currentDay,
-    key: `chat-request:${careerId}`,
-  })
 }
 
 export function listConversations(db: DatabaseSync, careerId: string): ConversationRecord[] {
@@ -3311,9 +3344,11 @@ export function replyToChat(db: DatabaseSync, careerId: string, conversationId: 
     const userLine =
       choice === 'promise_start'
         ? 'You start the next match.'
-        : choice === 'bench_this_week'
-          ? 'You will stay on the bench this week.'
-          : 'We will decide closer to the match.'
+        : choice === 'promise_training'
+          ? 'We will train with you before the next match.'
+          : choice === 'bench_this_week'
+            ? 'You will stay on the bench this week.'
+            : 'We will decide closer to the match.'
     db.prepare(
       `INSERT INTO messages (id, conversation_id, career_id, sender_kind, sender_name, body, created_on)
        VALUES (?, ?, ?, 'user', ?, ?, ?)`,
@@ -3325,9 +3360,17 @@ export function replyToChat(db: DatabaseSync, careerId: string, conversationId: 
     if (effect.expectation) {
       db.prepare(
         `INSERT INTO expectations (id, career_id, person_id, conversation_id, kind, status, promised_on, note)
-         VALUES (?, ?, ?, ?, 'playing_time', 'open', ?, ?)`,
-      ).run(randomUUID(), careerId, person.id, conversationId, career.currentDay, `Promised ${person.displayName} a start in the next match.`)
-      if (person.starterSlot === null) {
+         VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`,
+      ).run(
+        randomUUID(),
+        careerId,
+        person.id,
+        conversationId,
+        effect.expectation,
+        career.currentDay,
+        `Private promise for ${person.displayName}: ${effect.expectation}.`,
+      )
+      if (effect.expectation === 'playing_time' && person.starterSlot === null) {
         const openSlot = [0, 1, 2].find((slot) => !listPeople(db, careerId).some((item) => item.starterSlot === slot))
         const slot = openSlot ?? 2
         db.prepare('UPDATE people SET starter_slot = NULL WHERE career_id = ? AND starter_slot = ?').run(careerId, slot)
@@ -3340,17 +3383,8 @@ export function replyToChat(db: DatabaseSync, careerId: string, conversationId: 
     shiftConfidence(db, careerId, effect.confidenceDelta)
     db.prepare(
       `INSERT INTO board_decisions (id, career_id, kind, status, amount_cents, note, created_on, decided_on)
-       VALUES (?, ?, 'playing_time', 'noted', 0, ?, ?, ?)`,
-    ).run(randomUUID(), careerId, effect.boardNote, career.currentDay, career.currentDay)
-    recordEvent(db, {
-      careerId,
-      kind: 'chat',
-      subjectId: person.id,
-      headline: choice === 'promise_start' ? `${person.displayName} was promised the next start` : `${person.displayName} received a lineup answer`,
-      body: `${effect.boardNote} Simulated career story.`,
-      createdOn: career.currentDay,
-      key: `chat-reply:${conversationId}`,
-    })
+       VALUES (?, ?, ?, 'noted', 0, ?, ?, ?)`,
+    ).run(randomUUID(), careerId, effect.expectation ?? 'conversation', effect.boardNote, career.currentDay, career.currentDay)
     db.prepare(`UPDATE conversations SET status = 'resolved' WHERE id = ?`).run(conversationId)
     db.exec('COMMIT')
   } catch (error) {
@@ -3362,4 +3396,178 @@ export function replyToChat(db: DatabaseSync, careerId: string, conversationId: 
   const saved = listConversations(db, careerId).find((item) => item.id === conversationId)
   if (!saved) throw new Error('The conversation was not saved.')
   return saved
+}
+
+const PROMISE_KINDS = ['playing_time', 'training', 'contract', 'transfer', 'objective'] as const
+
+export function recordExpectation(db: DatabaseSync, careerId: string, personId: string, kind: string): void {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canEditLineup(career.role)) throw new Error('This role can read promises and cannot make one.')
+  if (!(PROMISE_KINDS as readonly string[]).includes(kind)) throw new Error('Choose a playing time, training, contract, transfer, or objective promise.')
+  const person = getPerson(db, careerId, personId)
+  if (!person) throw new Error('Player was not found.')
+  const existing = db
+    .prepare(`SELECT id FROM expectations WHERE career_id = ? AND person_id = ? AND kind = ? AND status = 'open'`)
+    .get(careerId, personId, kind)
+  if (existing) return
+  db.prepare(
+    `INSERT INTO expectations (id, career_id, person_id, conversation_id, kind, status, promised_on, note)
+     VALUES (?, ?, ?, NULL, ?, 'open', ?, ?)`,
+  ).run(randomUUID(), careerId, personId, kind, career.currentDay, `Private ${kind} promise for ${person.displayName}.`)
+}
+
+export type CarPreset = {
+  body: string
+  paint: string
+  wheels: string
+  boost: string
+  trail: string
+  goalExplosion: string
+  forceTeamDecal: 0
+  provenance: 'unknown' | 'user_selected'
+}
+
+export function getCarPreset(db: DatabaseSync, careerId: string, personId: string): CarPreset {
+  if (!getPerson(db, careerId, personId)) throw new Error('Player was not found.')
+  const row = db.prepare('SELECT * FROM car_presets WHERE person_id = ?').get(personId) as
+    | { body: string; paint: string; wheels: string; boost: string; trail: string; goal_explosion: string; provenance: 'user_selected' }
+    | undefined
+  if (!row) {
+    return { body: '', paint: '', wheels: '', boost: '', trail: '', goalExplosion: '', forceTeamDecal: 0, provenance: 'unknown' }
+  }
+  return {
+    body: row.body,
+    paint: row.paint,
+    wheels: row.wheels,
+    boost: row.boost,
+    trail: row.trail,
+    goalExplosion: row.goal_explosion,
+    forceTeamDecal: 0,
+    provenance: row.provenance,
+  }
+}
+
+export function setCarPreset(
+  db: DatabaseSync,
+  careerId: string,
+  personId: string,
+  input: { body: string; paint: string; wheels: string; boost: string; trail: string; goalExplosion: string; forceTeamDecal?: boolean },
+): CarPreset {
+  const person = getPerson(db, careerId, personId)
+  if (!person) throw new Error('Player was not found.')
+  if (person.kind !== 'created' && person.ratingProvenance !== 'user_selected') {
+    throw new Error('No verified preset is on file for this player. This save will not invent one.')
+  }
+  if (input.forceTeamDecal) throw new Error('Team decals are not forced.')
+  const fields = [input.body, input.paint, input.wheels, input.boost, input.trail, input.goalExplosion]
+  if (fields.some((field) => field.trim().length > 40)) throw new Error('Each preset field must be 40 characters or fewer.')
+  db.prepare(
+    `INSERT INTO car_presets (person_id, body, paint, wheels, boost, trail, goal_explosion, force_team_decal, provenance)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'user_selected')
+     ON CONFLICT(person_id) DO UPDATE SET
+       body = excluded.body, paint = excluded.paint, wheels = excluded.wheels, boost = excluded.boost,
+       trail = excluded.trail, goal_explosion = excluded.goal_explosion, force_team_decal = 0, provenance = 'user_selected'`,
+  ).run(personId, input.body.trim(), input.paint.trim(), input.wheels.trim(), input.boost.trim(), input.trail.trim(), input.goalExplosion.trim())
+  return getCarPreset(db, careerId, personId)
+}
+
+const MOCK_BRIDGE_TOKEN = 'rlcentermocktoken1'
+
+function applyMockSession(db: DatabaseSync, career: CareerRecord, fixture: FixtureRecord, messages: ReturnType<typeof mockMatchScript>, token: string): FixtureRecord {
+  const outcome = reduceBridge(messages, token)
+  if (outcome.status === 'rejected') throw new Error(outcome.reason)
+  if (fixture.status !== 'scheduled') throw new Error('This match already has a saved result.')
+  const starters = assertThreeStarters(db, career.id)
+  db.exec('BEGIN')
+  try {
+    outcome.eventIds.forEach((eventId, index) => {
+      db.prepare(
+        `INSERT INTO plugin_events (id, career_id, fixture_id, event_id, sequence, kind, source) VALUES (?, ?, ?, ?, ?, ?, 'mock_bridge')`,
+      ).run(randomUUID(), career.id, fixture.id, eventId, index + 1, outcome.status)
+    })
+    if (outcome.status === 'cancelled') {
+      db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+        randomUUID(),
+        career.id,
+        'The mock bridge cancelled the match. No score was invented.',
+        career.currentDay,
+        'mock_bridge',
+      )
+      db.exec('COMMIT')
+      const current = listFixtures(db, career.id).find((item) => item.id === fixture.id)
+      if (!current) throw new Error('The match was not saved.')
+      return current
+    }
+    if (outcome.status !== 'result') throw new Error('The bridge did not send a result.')
+    const expected = new Set(starters.map((person) => person.displayName))
+    const received = new Set(outcome.players.map((player) => player.name))
+    if (expected.size !== received.size || [...expected].some((name) => !received.has(name))) {
+      throw new Error('The result names a player who is not in the saved lineup. Nothing was written.')
+    }
+    db.prepare(`UPDATE fixtures SET status = 'simulated', your_score = ?, opponent_score = ?, result_source = 'mock_bridge' WHERE id = ?`).run(
+      outcome.yourScore,
+      outcome.opponentScore,
+      fixture.id,
+    )
+    const won = outcome.yourScore > outcome.opponentScore
+    for (const line of outcome.players) {
+      const person = starters.find((item) => item.displayName === line.name)
+      if (!person) continue
+      db.prepare(
+        'UPDATE people SET games = games + 1, wins = wins + ?, goals = goals + ?, assists = assists + ?, saves = saves + ?, shots = shots + ? WHERE id = ?',
+      ).run(won ? 1 : 0, line.goals, line.assists, line.saves, line.shots, person.id)
+    }
+    recordMatch(db, career.id, career.teamId, career.teamName, fixture.opponentTeamId, fixture.opponentName, outcome.yourScore, outcome.opponentScore)
+    settleKind(db, career, 'training', () => false)
+    settlePlayingTime(db, career)
+    recordEvent(db, {
+      careerId: career.id,
+      kind: 'mock_bridge',
+      subjectId: fixture.id,
+      headline: `Mock bridge ${outcome.yourScore}-${outcome.opponentScore} against ${fixture.opponentName}`,
+      body: 'Mock bridge result. Not a Rocket League match. The BakkesMod plugin was not connected.',
+      createdOn: career.currentDay,
+      key: `mock:${fixture.id}`,
+    })
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+  const saved = listFixtures(db, career.id).find((item) => item.id === fixture.id)
+  if (!saved) throw new Error('The match was not saved.')
+  return saved
+}
+
+export function runMockBridge(db: DatabaseSync, careerId: string): FixtureRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canPlayMatch(career.role)) throw new Error('This role cannot file a played match. Simulate the fixture for a career-simulation result.')
+  const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled' && (item.homeTeamId == null || item.homeTeamId === career.teamId || item.opponentTeamId === career.teamId))
+  if (!fixture) throw new Error('No scheduled match is saved.')
+  const starters = assertThreeStarters(db, careerId)
+  const players = starters.map((person, index) => ({
+    name: person.displayName,
+    goals: 1,
+    assists: index === 0 ? 1 : 0,
+    saves: index === 0 ? 1 : 0,
+    shots: 2,
+  }))
+  return applyMockSession(
+    db,
+    career,
+    fixture,
+    mockMatchScript({ token: MOCK_BRIDGE_TOKEN, fixtureId: fixture.id, yourScore: 3, opponentScore: 1, players, nonce: randomUUID() }),
+    MOCK_BRIDGE_TOKEN,
+  )
+}
+
+export function cancelMockBridge(db: DatabaseSync, careerId: string): FixtureRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canPlayMatch(career.role)) throw new Error('This role cannot file a played match. Simulate the fixture for a career-simulation result.')
+  const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled' && (item.homeTeamId == null || item.homeTeamId === career.teamId || item.opponentTeamId === career.teamId))
+  if (!fixture) throw new Error('No scheduled match is saved.')
+  return applyMockSession(db, career, fixture, mockCancelScript(MOCK_BRIDGE_TOKEN, fixture.id, randomUUID()), MOCK_BRIDGE_TOKEN)
 }

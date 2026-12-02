@@ -1,15 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 
-const CHECKS = [
-  ['Rocket League', 'Not checked. Path detection runs on Windows and has not been tested here.'],
-  ['BakkesMod', 'Not checked. The companion plugin is not installed by this build.'],
-  ['RL center plugin', 'Not connected. No live match events are accepted yet.'],
-  ['RLBot', 'Not checked. Career matches are not being played by bots.'],
-  ['Replay folder', 'Not scanned.'],
-  ['LAN', 'Not hosting. Two-client careers are not available in this build.'],
-] as const
-
 export function SetupScreen({
   userData,
   onBack,
@@ -18,6 +9,7 @@ export function SetupScreen({
   onBack: () => void
 }) {
   const [launcher, setLauncher] = useState('unset')
+  const [probes, setProbes] = useState<Array<{ name: string; status: string; detail: string }>>([])
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -25,6 +17,10 @@ export function SetupScreen({
       .getSettings()
       .then((settings) => setLauncher(settings.launcher))
       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Settings could not be read.'))
+    void api()
+      .connectionStatus()
+      .then((status) => setProbes(status.probes))
+      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The connection check failed.'))
   }, [])
 
   useEffect(() => {
@@ -68,10 +64,10 @@ export function SetupScreen({
           </section>
           <section className="panel">
             <h2>Connections</h2>
-            {CHECKS.map(([name, detail]) => (
-              <div className="roster-person" key={name}>
-                <span>{name}</span>
-                <span>{detail}</span>
+            {probes.map((probe) => (
+              <div className="roster-person" key={probe.name}>
+                <span>{probe.name} · {probe.status}</span>
+                <span>{probe.detail}</span>
               </div>
             ))}
           </section>

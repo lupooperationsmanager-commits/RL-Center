@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { app, BrowserWindow, ipcMain } from 'electron'
+import { probeConnections } from '@rl-center/bridge-protocol'
 import { APP_ID, PRODUCT_NAME, sniffImage, type CreateCareerInput } from '@rl-center/domain'
 import {
   accountBalances,
@@ -27,6 +28,7 @@ import {
   renewContract,
   requestOwnContract,
   respondToContract,
+  getCarPreset,
   getSetting,
   journalLines,
   listCareers,
@@ -48,7 +50,9 @@ import {
   renameCareer,
   replyToChat,
   replaceEditorClub,
+  setCarPreset,
   setEditorPortrait,
+  runMockBridge,
   rolloverSeason,
   setPersonOvr,
   setPortraitPath,
@@ -270,7 +274,7 @@ async function captureScreens(win: BrowserWindow, directory: string): Promise<vo
     await settle()
     await shot('18-chat-saved.png')
     await win.webContents.executeJavaScript(`window.__rlCenterTest.openApp('news')`)
-    await waitForText('was promised the next start')
+    await waitForText('No simulated stories')
     await settle()
     await shot('19-news.png')
     await win.webContents.executeJavaScript(`window.__rlCenterTest.openApp('board')`)
@@ -284,6 +288,18 @@ async function captureScreens(win: BrowserWindow, directory: string): Promise<vo
     await waitForText('Morale 78')
     await settle()
     await shot('21-profile.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openPlayDemo()`)
+    await waitForText('Open match center')
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="open-match"]')?.click()`)
+    await waitForText('Play Match in Rocket League')
+    await waitForText('Play Match stays off')
+    await settle()
+    await shot('22-match-center.png')
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="mock-bridge"]')?.click()`)
+    await waitForText('Not a Rocket League match')
+    await waitForText('3')
+    await settle()
+    await shot('23-mock-result.png')
     app.exit(0)
   } catch (error) {
     console.error(error)
@@ -549,6 +565,21 @@ app.whenReady().then(() => {
   ipcMain.handle('finance:get', (_event, id: string) => {
     if (!getCareer(db, id)) throw new Error('Career was not found.')
     return { accounts: accountBalances(db, id), lines: journalLines(db, id) }
+  })
+  ipcMain.handle('connection:status', () =>
+    probeConnections({
+      platform: process.platform,
+      launcher: getSetting(db, 'launcher') ?? 'unset',
+      rocketLeagueFound: false,
+      bakkesModFound: false,
+      pluginHandshake: 'none',
+    }),
+  )
+  ipcMain.handle('bridge:mock', (_event, id: string) => runMockBridge(db, String(id)))
+  ipcMain.handle('preset:get', (_event, careerId: string, personId: string) => getCarPreset(db, String(careerId), String(personId)))
+  ipcMain.handle('preset:set', (_event, careerId: string, personId: string, input: unknown) => {
+    if (!input || typeof input !== 'object') throw new Error('The preset is missing.')
+    return setCarPreset(db, String(careerId), String(personId), input as Parameters<typeof setCarPreset>[3])
   })
   ipcMain.handle('settings:get', () => ({
     launcher: getSetting(db, 'launcher') ?? 'unset',

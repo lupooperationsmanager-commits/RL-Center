@@ -4,7 +4,8 @@
     "types": ["node"],
     "baseUrl": "../..",
     "paths": {
-      "@rl-center/domain": ["packages/domain/src/index.ts"]
+      "@rl-center/domain": ["packages/domain/src/index.ts"],
+      "@rl-center/bridge-protocol": ["packages/bridge-protocol/src/index.ts"]
     }
   },
   "include": ["src"]

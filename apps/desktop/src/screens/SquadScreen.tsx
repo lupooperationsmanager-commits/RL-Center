@@ -23,7 +23,7 @@ import {
   type AttributeKey,
   type PlayStyle,
 } from '@rl-center/domain'
-import type { Career, ContractRecord, ContractTerms, Fixture, MarketPlayer, Person, PersonHistoryRecord } from '../api'
+import type { Career, CarPreset, ContractRecord, ContractTerms, Fixture, MarketPlayer, Person, PersonHistoryRecord } from '../api'
 import { api } from '../api'
 import { crlMarkUrl, rlcsMarkUrl } from '../branding'
 
@@ -148,6 +148,67 @@ function traitValue(person: Person, key: (typeof PERSONALITY_KEYS)[number]): num
   if (key === 'confidence') return person.confidence ?? 50
   if (key === 'adaptability') return person.adaptability ?? 50
   return person.traitConsistency ?? 50
+}
+
+function CarPresetPanel({ career, person }: { career: Career; person: Person }) {
+  const editable = person.kind === 'created' || person.ratingProvenance === 'user_selected'
+  const [preset, setPreset] = useState<CarPreset | null>(null)
+  const [body, setBody] = useState('')
+  const [paint, setPaint] = useState('')
+  const [wheels, setWheels] = useState('')
+  const [boost, setBoost] = useState('')
+  const [trail, setTrail] = useState('')
+  const [goalExplosion, setGoalExplosion] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    void api()
+      .getCarPreset(career.id, person.id)
+      .then((saved) => {
+        setPreset(saved)
+        setBody(saved.body)
+        setPaint(saved.paint)
+        setWheels(saved.wheels)
+        setBoost(saved.boost)
+        setTrail(saved.trail)
+        setGoalExplosion(saved.goalExplosion)
+      })
+      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The preset could not be read.'))
+  }, [career.id, person.id])
+  async function save() {
+    setError(null)
+    try {
+      const saved = await api().setCarPreset(career.id, person.id, { body, paint, wheels, boost, trail, goalExplosion })
+      setPreset(saved)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The preset was not saved.')
+    }
+  }
+  return (
+    <div>
+      <h3>Car preset</h3>
+      <p className="money-note">Team decals are not forced.</p>
+      {preset?.provenance === 'unknown' ? <p>No verified preset is on file for this player. This save will not invent one.</p> : null}
+      {preset?.provenance === 'user_selected' ? (
+        <p>
+          Saved preset: {preset.body}, {preset.paint}, {preset.wheels}, {preset.boost}, {preset.trail}, {preset.goalExplosion}.
+        </p>
+      ) : null}
+      {editable ? (
+        <div className="rating-row">
+          <input aria-label="Car body" value={body} onChange={(event) => setBody(event.target.value)} placeholder="Body" />
+          <input aria-label="Car paint" value={paint} onChange={(event) => setPaint(event.target.value)} placeholder="Paint" />
+          <input aria-label="Wheels" value={wheels} onChange={(event) => setWheels(event.target.value)} placeholder="Wheels" />
+          <input aria-label="Boost" value={boost} onChange={(event) => setBoost(event.target.value)} placeholder="Boost" />
+          <input aria-label="Trail" value={trail} onChange={(event) => setTrail(event.target.value)} placeholder="Trail" />
+          <input aria-label="Goal explosion" value={goalExplosion} onChange={(event) => setGoalExplosion(event.target.value)} placeholder="Goal explosion" />
+          <button type="button" onClick={() => void save()}>
+            Save preset
+          </button>
+        </div>
+      ) : null}
+      {error ? <p className="error">{error}</p> : null}
+    </div>
+  )
 }
 
 function provenance(person: Person): string {
@@ -446,7 +507,7 @@ export function PlayerProfile({
   return (
     <section className="profile" aria-label={`${person.displayName} profile`}>
       <div className="profile-hero">
-        <Portrait name={person.displayName} src={person.portraitDataUrl} size={128} />
+        <Portrait name={person.displayName} src={person.portraitDataUrl} size={168} />
         <div>
           <p className="crumb">SQUAD / {person.displayName}</p>
           <h2>{person.displayName}</h2>
@@ -574,6 +635,7 @@ export function PlayerProfile({
               <p className="money-note">A Road to Champion career can upload a photo only for the created player.</p>
             )}
             {person.portraitStatus === 'missing' ? <p className="money-note">No permitted portrait file is on disk. The initials stand in for a photo.</p> : <p className="money-note">Portrait uploaded for this save.</p>}
+            <CarPresetPanel career={career} person={person} />
           </div>
         </div>
       ) : null}
@@ -811,8 +873,6 @@ function ContractPanel({
           <span>{formatMoney(item.monthlySalaryCents)} / month</span>
         </div>
       ))}
-      <h3>Car preset</h3>
-      <p>No car preset is saved. Team decals are not forced.</p>
       <button type="button" disabled title="No Rocket League replay is linked.">
         View replay
       </button>

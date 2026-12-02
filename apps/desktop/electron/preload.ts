@@ -57,6 +57,10 @@ const api = {
   replyToChat: (careerId: string, conversationId: string, choice: string) => ipcRenderer.invoke('chats:reply', careerId, conversationId, choice),
   listEvents: (careerId: string) => ipcRenderer.invoke('news:list', careerId),
   listPersonHistory: (careerId: string, personId: string) => ipcRenderer.invoke('people:history', careerId, personId),
+  connectionStatus: () => ipcRenderer.invoke('connection:status'),
+  runMockBridge: (careerId: string) => ipcRenderer.invoke('bridge:mock', careerId),
+  getCarPreset: (careerId: string, personId: string) => ipcRenderer.invoke('preset:get', careerId, personId),
+  setCarPreset: (careerId: string, personId: string, input: unknown) => ipcRenderer.invoke('preset:set', careerId, personId, input),
 }
 
 contextBridge.exposeInMainWorld('rlCenter', api)

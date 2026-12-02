@@ -113,6 +113,7 @@ export type Fixture = {
   status: 'scheduled' | 'simulated'
   yourScore: number | null
   opponentScore: number | null
+  resultSource?: string | null
   opponentPlayers?: string[]
 }
 
@@ -302,6 +303,30 @@ export type RlCenterApi = {
   replyToChat: (careerId: string, conversationId: string, choice: string) => Promise<Conversation>
   listEvents: (careerId: string) => Promise<CareerEvent[]>
   listPersonHistory: (careerId: string, personId: string) => Promise<PersonHistoryRecord[]>
+  connectionStatus: () => Promise<{ playReady: boolean; probes: Array<{ name: string; status: string; detail: string }> }>
+  runMockBridge: (careerId: string) => Promise<Fixture>
+  getCarPreset: (careerId: string, personId: string) => Promise<CarPreset>
+  setCarPreset: (careerId: string, personId: string, input: CarPresetInput) => Promise<CarPreset>
+}
+
+export type CarPreset = {
+  body: string
+  paint: string
+  wheels: string
+  boost: string
+  trail: string
+  goalExplosion: string
+  forceTeamDecal: 0
+  provenance: 'unknown' | 'user_selected'
+}
+
+export type CarPresetInput = {
+  body: string
+  paint: string
+  wheels: string
+  boost: string
+  trail: string
+  goalExplosion: string
 }
 
 export type MarketPlayer = EditorPlayer & {
@@ -385,6 +410,7 @@ export type TestHook = {
   openEditorCareer: () => Promise<void>
   openTransferDemo: () => Promise<void>
   openChatDemo: () => Promise<void>
+  openPlayDemo: () => Promise<void>
 }
 
 declare global {
