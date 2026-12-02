@@ -11,6 +11,9 @@ import {
   estimateOvr,
   expectedMonthlyCents,
   initialMenuFocus,
+  adjustedAsk,
+  chatChoiceEffect,
+  developmentGain,
   judgeOffer,
   menuAction,
   moveMenuFocus,
@@ -111,7 +114,16 @@ describe('rl center ratings', () => {
     expect(judgeOffer(ask, ask)).toBe('accept')
     expect(judgeOffer(ask, Math.round(ask * 0.8))).toBe('counter')
     expect(judgeOffer(ask, Math.round(ask * 0.5))).toBe('reject')
+    expect(addMonths('2026-12-01', 0)).toBe('2026-12-01')
     expect(addMonths('2026-12-01', 1)).toBe('2027-01-01')
+    const raised = adjustedAsk(ask, { ambition: 80, loyalty: 40 })
+    expect(judgeOffer(raised, ask)).toBe('accept')
+    expect(judgeOffer(raised, Math.round(ask * 0.8))).toBe('counter')
+    expect(developmentGain(80)).toBe(2)
+    expect(developmentGain(79)).toBe(1)
+    expect(chatChoiceEffect('promise_start', { professionalism: 40 }).moraleDelta).toBe(8)
+    expect(chatChoiceEffect('bench_this_week', { professionalism: 80 }).moraleDelta).toBe(-2)
+    expect(chatChoiceEffect('decide_later', { professionalism: 80 }).relationshipDelta).toBe(-8)
     expect(canOfferContract('general_manager')).toBe(true)
     expect(canOfferContract('road_to_champion')).toBe(false)
     expect(canOfferContract('head_coach')).toBe(false)

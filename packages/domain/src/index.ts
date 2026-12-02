@@ -377,6 +377,112 @@ export function developmentSteps(speed: string): number {
   return 4
 }
 
+export const PERSONALITY_KEYS = ['ambition', 'loyalty', 'professionalism', 'confidence', 'adaptability', 'consistency'] as const
+export type PersonalityKey = (typeof PERSONALITY_KEYS)[number]
+
+export const PERSONALITY_LABEL: Record<PersonalityKey, string> = {
+  ambition: 'Ambition',
+  loyalty: 'Loyalty',
+  professionalism: 'Professionalism',
+  confidence: 'Confidence',
+  adaptability: 'Adaptability',
+  consistency: 'Consistency',
+}
+
+/** These numbers are generated for the save. They are not a report about a real person. */
+export const SIMULATION_TRAIT_LABEL = 'Fictional career-simulation attributes. They are not a claim about a real person.'
+
+export function fictionalTraits(seed: string): Record<PersonalityKey, number> {
+  const traits = {} as Record<PersonalityKey, number>
+  for (const key of PERSONALITY_KEYS) traits[key] = 40 + (hashName(`${seed}:${key}`) % 46)
+  return traits
+}
+
+/** One result is worth two development points only when fictional consistency is 80 or higher. */
+export function developmentGain(consistency: number): number {
+  return consistency >= 80 ? 2 : 1
+}
+
+/**
+ * Ambition at 75 or higher raises the ask by 6 percent.
+ * Loyalty at 75 or higher lowers it by 6 percent.
+ * A full ask still accepts, and an 80 percent offer still counters.
+ */
+export function adjustedAsk(askCents: number, traits: { loyalty: number; ambition: number }): number {
+  let ratio = 1
+  if (traits.ambition >= 75) ratio += 0.06
+  if (traits.loyalty >= 75) ratio -= 0.06
+  return Math.max(1, Math.round(askCents * ratio))
+}
+
+/** Morale of 70 leaves chemistry unchanged. Each 10 points above or below moves it by 1. */
+export function moraleAdjustedChemistry(base: number | null, morales: number[]): number | null {
+  if (base === null || morales.length === 0) return base
+  const average = morales.reduce((sum, value) => sum + value, 0) / morales.length
+  return clampRating(base + Math.round((average - 70) / 10))
+}
+
+export const CHAT_CHOICES = ['promise_start', 'bench_this_week', 'decide_later'] as const
+export type ChatChoice = (typeof CHAT_CHOICES)[number]
+
+export type ChoiceEffect = {
+  moraleDelta: number
+  relationshipDelta: number
+  expectation: 'playing_time' | null
+  coachLine: string
+  boardNote: string
+  confidenceDelta: number
+}
+
+export function chatChoiceEffect(choice: ChatChoice, traits: { professionalism: number }): ChoiceEffect {
+  if (choice === 'promise_start') {
+    return {
+      moraleDelta: 8,
+      relationshipDelta: 6,
+      expectation: 'playing_time',
+      coachLine: 'The coach saved the promise and will keep that player in mind for the next starting three.',
+      boardNote: 'The board noted a playing-time promise. Confidence depends on whether the next match keeps it.',
+      confidenceDelta: 0,
+    }
+  }
+  if (choice === 'bench_this_week') {
+    const steady = traits.professionalism >= 70
+    return {
+      moraleDelta: steady ? -2 : -6,
+      relationshipDelta: steady ? 2 : -3,
+      expectation: null,
+      coachLine: 'The coach saved the bench decision for this week.',
+      boardNote: 'The board recorded a bench decision. Club cash did not change.',
+      confidenceDelta: -1,
+    }
+  }
+  return {
+    moraleDelta: -6,
+    relationshipDelta: -8,
+    expectation: null,
+    coachLine: 'The coach noted that the answer was delayed.',
+    boardNote: 'The board recorded an unanswered playing-time request. Club cash did not change.',
+    confidenceDelta: -2,
+  }
+}
+
+export function promiseOutcome(kept: boolean): { moraleDelta: number; relationshipDelta: number; confidenceDelta: number; note: string } {
+  if (kept) {
+    return {
+      moraleDelta: 6,
+      relationshipDelta: 4,
+      confidenceDelta: 2,
+      note: 'The playing-time promise was kept because the player started the match.',
+    }
+  }
+  return {
+    moraleDelta: -10,
+    relationshipDelta: -8,
+    confidenceDelta: -4,
+    note: 'The playing-time promise was broken because the player did not start the match.',
+  }
+}
+
 /** Monthly ask in USD cents. It is an RL center negotiation figure, not a published salary. */
 export function expectedMonthlyCents(ovr: number, potential: number): number {
   return Math.max(0, Math.round(ovr) * 15_000 + Math.round(potential) * 5_000)

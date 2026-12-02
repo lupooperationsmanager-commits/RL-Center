@@ -218,6 +218,21 @@ export function App() {
         await refresh()
         setScreen({ id: 'desktop', careerId: career.id, app: 'squad' })
       },
+      async openChatDemo() {
+        const career = await api().createCareer({
+          name: 'Chat save',
+          role: 'general_manager',
+          characterName: 'Lupo',
+          country: 'France',
+          sheet: '2027 RLCS Kickoff',
+          teamId: 'rlcs:gentle-mates',
+          seriesLength: 'shortened',
+          difficulty: 'professional',
+          startingRating: null,
+        })
+        await refresh()
+        setScreen({ id: 'desktop', careerId: career.id, app: 'chats' })
+      },
     }
   }, [refresh])
 

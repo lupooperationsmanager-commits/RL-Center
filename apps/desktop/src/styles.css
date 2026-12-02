@@ -711,6 +711,57 @@ td button { background: #d7dde6; color: #1c2430; border: 0; padding: 6px 8px; ma
 .attr-row { display: grid; grid-template-columns: 140px 1fr 32px; gap: 8px; align-items: center; margin: 6px 0; font-size: 14px; }
 .upload input { display: block; margin-top: 6px; }
 
+.rating-hero { display: flex; gap: 14px; align-items: center; margin: 8px 0; }
+.ovr-badge {
+  width: 84px;
+  height: 84px;
+  border-radius: 18px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  background: linear-gradient(180deg, #1d4e86, #0e1c30);
+  border: 1px solid rgba(215, 224, 234, 0.5);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.ovr-badge strong { font-size: 32px; line-height: 1; }
+.ovr-badge span { font-size: 11px; letter-spacing: 0.14em; color: var(--silver); }
+.ovr-badge.is-potential { background: linear-gradient(180deg, #314155, #161d28); }
+.trait-pills { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.trait-pills span {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 10px;
+  color: var(--silver);
+  background: rgba(8, 14, 24, 0.55);
+  font-size: 13px;
+}
+.chat-thread { display: flex; flex-direction: column; gap: 12px; margin: 12px 0; }
+.chat-bubble {
+  display: grid;
+  grid-template-columns: 48px 1fr;
+  gap: 10px;
+  padding: 12px;
+  background: rgba(8, 14, 24, 0.62);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.chat-bubble p { margin: 4px 0 0; }
+.chat-bubble small { display: block; color: var(--muted); }
+.news-card {
+  display: grid;
+  grid-template-columns: 56px 1fr auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.news-card p, .news-card small { display: block; margin: 4px 0 0; color: var(--muted); }
+.confidence-meter { height: 10px; background: #101722; border-radius: 999px; overflow: hidden; margin: 8px 0; }
+.confidence-meter span { display: block; height: 100%; background: linear-gradient(90deg, #8ea0b5, #3ec4ff); }
+.starter-desk { display: flex; gap: 8px; }
+.starter-desk article { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.starter-desk strong, .starter-desk span { overflow: hidden; text-overflow: ellipsis; }
+
 @media (max-width: 1100px) {
   .squad-layout, .profile-hero, .profile-grid, .attr-groups, .desk-widgets, .menu-facts { grid-template-columns: 1fr; }
   .starter-row { grid-template-columns: 1fr; }

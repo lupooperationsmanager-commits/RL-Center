@@ -37,6 +37,7 @@ export type Career = {
   wageBudgetWeeklyCents: number
   developmentSpeed?: string
   tactic?: string
+  boardConfidence?: number
   createdAt: string
   updatedAt: string
 }
@@ -61,7 +62,43 @@ export type Person = {
   assists: number
   saves: number
   shots: number
+  morale?: number
+  relationshipManagement?: number
+  ambition?: number
+  loyalty?: number
+  professionalism?: number
+  confidence?: number
+  adaptability?: number
+  traitConsistency?: number
   attributes: Record<string, number>
+}
+
+export type Conversation = {
+  id: string
+  careerId: string
+  personId: string
+  personName: string
+  topic: string
+  status: string
+  createdOn: string
+  messages: Array<{ id: string; senderKind: string; senderName: string; body: string; createdOn: string }>
+}
+
+export type CareerEvent = {
+  id: string
+  careerId: string
+  kind: string
+  subjectId: string | null
+  headline: string
+  body: string
+  createdOn: string
+}
+
+export type PersonHistoryRecord = {
+  id: string
+  kind: string
+  detail: string
+  recordedOn: string
 }
 
 export type Fixture = {
@@ -261,6 +298,10 @@ export type RlCenterApi = {
   setTactic: (careerId: string, tactic: string) => Promise<Career>
   setDevelopmentSpeed: (careerId: string, speed: string) => Promise<Career>
   runTraining: (careerId: string) => Promise<Career>
+  listConversations: (careerId: string) => Promise<Conversation[]>
+  replyToChat: (careerId: string, conversationId: string, choice: string) => Promise<Conversation>
+  listEvents: (careerId: string) => Promise<CareerEvent[]>
+  listPersonHistory: (careerId: string, personId: string) => Promise<PersonHistoryRecord[]>
 }
 
 export type MarketPlayer = EditorPlayer & {
@@ -343,6 +384,7 @@ export type TestHook = {
   openEditorDemo: () => Promise<void>
   openEditorCareer: () => Promise<void>
   openTransferDemo: () => Promise<void>
+  openChatDemo: () => Promise<void>
 }
 
 declare global {

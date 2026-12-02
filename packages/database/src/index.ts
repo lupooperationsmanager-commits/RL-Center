@@ -7,10 +7,16 @@ import {
   STARTING_TEAM_CASH_CENTS,
   STARTING_TRANSFER_BUDGET_CENTS,
   STARTING_WAGE_BUDGET_WEEKLY_CENTS,
+  CHAT_CHOICES,
   addDays,
   addMonths,
+  adjustedAsk,
   attributesAround,
+  chatChoiceEffect,
   clampRating,
+  developmentGain,
+  fictionalTraits,
+  promiseOutcome,
   canEditLineup,
   canEditPersonRating,
   canOfferContract,
@@ -73,6 +79,7 @@ export type CareerRecord = {
   wageBudgetWeeklyCents: number
   developmentSpeed: DevelopmentSpeed
   tactic: string
+  boardConfidence: number
   createdAt: string
   updatedAt: string
 }
@@ -118,6 +125,7 @@ type CareerRow = {
   wage_budget_weekly_cents: number
   development_speed: DevelopmentSpeed | null
   tactic: string | null
+  board_confidence: number | null
   created_at: string
   updated_at: string
 }
@@ -351,6 +359,52 @@ function migrate(db: DatabaseSync): void {
       body TEXT NOT NULL,
       kind TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+      topic TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_on TEXT NOT NULL,
+      UNIQUE (career_id, topic)
+    );
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      sender_kind TEXT NOT NULL,
+      sender_name TEXT NOT NULL,
+      body TEXT NOT NULL,
+      created_on TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS expectations (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+      conversation_id TEXT,
+      kind TEXT NOT NULL,
+      status TEXT NOT NULL,
+      promised_on TEXT NOT NULL,
+      note TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS career_events (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      subject_id TEXT,
+      headline TEXT NOT NULL,
+      body TEXT NOT NULL,
+      created_on TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS person_history (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      detail TEXT NOT NULL,
+      recorded_on TEXT NOT NULL
+    );
   `)
   const existing = db.prepare('SELECT version FROM schema_migrations WHERE version = 1').get()
   if (!existing) {
@@ -376,12 +430,25 @@ function migrate(db: DatabaseSync): void {
   if (!version6) {
     db.prepare('INSERT INTO schema_migrations (version) VALUES (6)').run()
   }
+  const version7 = db.prepare('SELECT version FROM schema_migrations WHERE version = 7').get()
+  if (!version7) {
+    db.prepare('INSERT INTO schema_migrations (version) VALUES (7)').run()
+  }
   ensureColumn(db, 'accounts', 'person_id', 'ALTER TABLE accounts ADD COLUMN person_id TEXT')
   ensureColumn(db, 'people', 'shots', 'ALTER TABLE people ADD COLUMN shots INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'people', 'editor_player_id', 'ALTER TABLE people ADD COLUMN editor_player_id TEXT')
   ensureColumn(db, 'people', 'development_points', 'ALTER TABLE people ADD COLUMN development_points INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'careers', 'development_speed', `ALTER TABLE careers ADD COLUMN development_speed TEXT NOT NULL DEFAULT 'normal'`)
   ensureColumn(db, 'careers', 'tactic', `ALTER TABLE careers ADD COLUMN tactic TEXT NOT NULL DEFAULT 'balanced'`)
+  ensureColumn(db, 'careers', 'board_confidence', 'ALTER TABLE careers ADD COLUMN board_confidence INTEGER NOT NULL DEFAULT 70')
+  ensureColumn(db, 'people', 'morale', 'ALTER TABLE people ADD COLUMN morale INTEGER')
+  ensureColumn(db, 'people', 'relationship_management', 'ALTER TABLE people ADD COLUMN relationship_management INTEGER')
+  ensureColumn(db, 'people', 'ambition', 'ALTER TABLE people ADD COLUMN ambition INTEGER')
+  ensureColumn(db, 'people', 'loyalty', 'ALTER TABLE people ADD COLUMN loyalty INTEGER')
+  ensureColumn(db, 'people', 'professionalism', 'ALTER TABLE people ADD COLUMN professionalism INTEGER')
+  ensureColumn(db, 'people', 'confidence', 'ALTER TABLE people ADD COLUMN confidence INTEGER')
+  ensureColumn(db, 'people', 'adaptability', 'ALTER TABLE people ADD COLUMN adaptability INTEGER')
+  ensureColumn(db, 'people', 'trait_consistency', 'ALTER TABLE people ADD COLUMN trait_consistency INTEGER')
   ensureColumn(db, 'fixtures', 'home_team_id', 'ALTER TABLE fixtures ADD COLUMN home_team_id TEXT')
   ensureColumn(db, 'fixtures', 'home_team_name', 'ALTER TABLE fixtures ADD COLUMN home_team_name TEXT')
   ensureColumn(db, 'fixtures', 'round', `ALTER TABLE fixtures ADD COLUMN round TEXT NOT NULL DEFAULT 'group'`)
@@ -418,6 +485,7 @@ function mapCareer(row: CareerRow): CareerRecord {
     wageBudgetWeeklyCents: row.wage_budget_weekly_cents,
     developmentSpeed: row.development_speed ?? 'normal',
     tactic: row.tactic ?? 'balanced',
+    boardConfidence: row.board_confidence ?? 70,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -665,6 +733,14 @@ export type PersonRecord = {
   saves: number
   shots: number
   developmentPoints: number
+  morale: number
+  relationshipManagement: number
+  ambition: number
+  loyalty: number
+  professionalism: number
+  confidence: number
+  adaptability: number
+  traitConsistency: number
   attributes: Record<AttributeKey, number>
 }
 
@@ -711,6 +787,14 @@ type PersonRow = {
   shots: number
   development_points: number
   editor_player_id: string | null
+  morale: number | null
+  relationship_management: number | null
+  ambition: number | null
+  loyalty: number | null
+  professionalism: number | null
+  confidence: number | null
+  adaptability: number | null
+  trait_consistency: number | null
 }
 
 function writeAttributes(db: DatabaseSync, personId: string, attributes: Record<AttributeKey, number>): void {
@@ -732,28 +816,68 @@ function readAttributes(db: DatabaseSync, personId: string): Record<AttributeKey
   return attributes
 }
 
+function hydrateTraits(db: DatabaseSync, row: PersonRow): PersonRow {
+  if (row.ambition != null && row.morale != null && row.trait_consistency != null) return row
+  const traits = fictionalTraits(row.display_name)
+  const next = {
+    morale: row.morale ?? 70,
+    relationship_management: row.relationship_management ?? 60,
+    ambition: row.ambition ?? traits.ambition,
+    loyalty: row.loyalty ?? traits.loyalty,
+    professionalism: row.professionalism ?? traits.professionalism,
+    confidence: row.confidence ?? traits.confidence,
+    adaptability: row.adaptability ?? traits.adaptability,
+    trait_consistency: row.trait_consistency ?? traits.consistency,
+  }
+  db.prepare(
+    `UPDATE people
+     SET morale = ?, relationship_management = ?, ambition = ?, loyalty = ?, professionalism = ?, confidence = ?, adaptability = ?, trait_consistency = ?
+     WHERE id = ?`,
+  ).run(
+    next.morale,
+    next.relationship_management,
+    next.ambition,
+    next.loyalty,
+    next.professionalism,
+    next.confidence,
+    next.adaptability,
+    next.trait_consistency,
+    row.id,
+  )
+  return { ...row, ...next }
+}
+
 function mapPerson(db: DatabaseSync, row: PersonRow): PersonRecord {
+  const traits = hydrateTraits(db, row)
   return {
-    id: row.id,
-    careerId: row.career_id,
-    kind: row.kind,
-    displayName: row.display_name,
-    country: row.country,
-    starterSlot: row.starter_slot,
-    ovr: row.ovr,
-    potential: row.potential,
-    playstyle: row.playstyle,
-    ratingProvenance: row.rating_provenance,
-    portraitStatus: row.portrait_status,
-    portraitPath: row.portrait_path,
-    games: row.games,
-    wins: row.wins,
-    goals: row.goals,
-    assists: row.assists,
-    saves: row.saves,
-    shots: row.shots ?? 0,
-    developmentPoints: row.development_points ?? 0,
-    attributes: readAttributes(db, row.id),
+    id: traits.id,
+    careerId: traits.career_id,
+    kind: traits.kind,
+    displayName: traits.display_name,
+    country: traits.country,
+    starterSlot: traits.starter_slot,
+    ovr: traits.ovr,
+    potential: traits.potential,
+    playstyle: traits.playstyle,
+    ratingProvenance: traits.rating_provenance,
+    portraitStatus: traits.portrait_status,
+    portraitPath: traits.portrait_path,
+    games: traits.games,
+    wins: traits.wins,
+    goals: traits.goals,
+    assists: traits.assists,
+    saves: traits.saves,
+    shots: traits.shots ?? 0,
+    developmentPoints: traits.development_points ?? 0,
+    morale: traits.morale ?? 70,
+    relationshipManagement: traits.relationship_management ?? 60,
+    ambition: traits.ambition ?? 50,
+    loyalty: traits.loyalty ?? 50,
+    professionalism: traits.professionalism ?? 50,
+    confidence: traits.confidence ?? 50,
+    adaptability: traits.adaptability ?? 50,
+    traitConsistency: traits.trait_consistency ?? 50,
+    attributes: readAttributes(db, traits.id),
   }
 }
 
@@ -1056,6 +1180,16 @@ function resolveUserMatch(db: DatabaseSync, career: CareerRecord, fixture: Fixtu
   const won = score.yours > score.opponent
   awardUserStats(db, starters, score.yours, score.opponent, `${career.id}:${fixture.id}`, won)
   if (won) developStarters(db, career.id)
+  settlePlayingTime(db, career)
+  recordEvent(db, {
+    careerId: career.id,
+    kind: 'match',
+    subjectId: fixture.id,
+    headline: `Simulated ${score.yours}-${score.opponent} against ${fixture.opponentName}`,
+    body: 'Simulated career result. This was not a live Rocket League match.',
+    createdOn: career.currentDay,
+    key: `match:${fixture.id}`,
+  })
   const homeId = fixture.homeTeamId ?? career.teamId
   const homeName = fixture.homeTeamName ?? career.teamName
   recordMatch(db, career.id, homeId, homeName, fixture.opponentTeamId, fixture.opponentName, score.yours, score.opponent)
@@ -1122,7 +1256,7 @@ function addDevelopment(db: DatabaseSync, careerId: string, person: PersonRecord
 
 export function developStarters(db: DatabaseSync, careerId: string): void {
   const starters = listPeople(db, careerId).filter((person) => person.starterSlot !== null && person.kind !== 'staff')
-  for (const person of starters) addDevelopment(db, careerId, person, 1)
+  for (const person of starters) addDevelopment(db, careerId, person, developmentGain(person.traitConsistency))
 }
 
 export function setDevelopmentSpeed(db: DatabaseSync, careerId: string, speed: string): CareerRecord {
@@ -1155,7 +1289,7 @@ export function runTraining(db: DatabaseSync, careerId: string): CareerRecord {
   const already = db.prepare('SELECT id FROM notifications WHERE career_id = ? AND kind = ?').get(careerId, kind)
   if (already) throw new Error('Training already ran today. Development was not applied again.')
   const starters = assertThreeStarters(db, careerId)
-  for (const person of starters) addDevelopment(db, careerId, person, 1)
+  for (const person of starters) addDevelopment(db, careerId, person, developmentGain(person.traitConsistency))
   db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
     randomUUID(),
     careerId,
@@ -1163,6 +1297,15 @@ export function runTraining(db: DatabaseSync, careerId: string): CareerRecord {
     career.currentDay,
     kind,
   )
+  recordEvent(db, {
+    careerId,
+    kind: 'training',
+    subjectId: null,
+    headline: `${career.teamName} trained`,
+    body: `Simulated career story. The ${career.tactic} session added development progress for the starting three.`,
+    createdOn: career.currentDay,
+    key: `training:${careerId}:${career.currentDay}`,
+  })
   return career
 }
 
@@ -2010,7 +2153,7 @@ export function offerContract(db: DatabaseSync, careerId: string, personId: stri
   validateTerms(terms)
   const active = db.prepare(`SELECT id FROM contracts WHERE person_id = ? AND status IN ('active', 'offered')`).get(personId)
   if (active) throw new Error('This person already has an open contract.')
-  const ask = person.kind === 'staff' ? 800_000 : expectedMonthlyCents(person.ovr, person.potential)
+  const ask = person.kind === 'staff' ? 800_000 : adjustedAsk(expectedMonthlyCents(person.ovr, person.potential), person)
   const personal = person.kind === 'created' && isPlayerRole(career.role)
   const decision = personal ? 'hold' : judgeOffer(ask, terms.monthlySalaryCents)
   db.exec('BEGIN')
@@ -2361,6 +2504,15 @@ export function askCeo(db: DatabaseSync, careerId: string, kind: 'budget' | 'cas
       `INSERT INTO board_decisions (id, career_id, kind, status, amount_cents, note, created_on, decided_on)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(id, careerId, kind, status, amountCents, note, career.currentDay, career.currentDay)
+    recordEvent(db, {
+      careerId,
+      kind: 'board',
+      subjectId: id,
+      headline: status === 'approved' ? 'The CEO approved a request' : 'The CEO rejected a request',
+      body: `${note} Simulated board decision.`,
+      createdOn: career.currentDay,
+      key: `board:${id}`,
+    })
     db.exec('COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
@@ -2790,7 +2942,7 @@ export function signTransfer(
       personId: null,
     }
   }
-  const ask = expectedMonthlyCents(player.ovr, player.potential)
+  const ask = adjustedAsk(expectedMonthlyCents(player.ovr, player.potential), fictionalTraits(player.displayName))
   const decision = judgeOffer(ask, terms.monthlySalaryCents)
   if (decision === 'reject') {
     return { status: 'rejected', note: `${player.displayName} rejected the offer. No money moved.`, personId: null }
@@ -2834,10 +2986,20 @@ export function signTransfer(
     const slot = openSlot ?? 2
     db.prepare('UPDATE people SET starter_slot = NULL WHERE career_id = ? AND starter_slot = ?').run(careerId, slot)
     db.prepare('UPDATE people SET starter_slot = ? WHERE id = ?').run(slot, personId)
+    recordHistory(db, careerId, personId, 'signed', `Registered to ${career.teamName}. The first salary is due on ${career.currentDay}. Later salaries stay scheduled.`)
+    recordEvent(db, {
+      careerId,
+      kind: 'transfer',
+      subjectId: personId,
+      headline: `${player.displayName} signed for ${career.teamName}`,
+      body: `Simulated career story. The first salary was due on ${career.currentDay} and was posted once. Remaining months stay scheduled.`,
+      createdOn: career.currentDay,
+      key: `transfer:${careerId}:${player.id}`,
+    })
     db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
       randomUUID(),
       careerId,
-      `Simulated transfer: ${player.displayName} joined ${career.teamName}. The fee and the payments due today were posted once. This is not a real-world announcement.`,
+      `Simulated transfer: ${player.displayName} joined ${career.teamName}. The signing bonus and the first monthly salary were due on ${career.currentDay} and were posted once. Later salaries stay scheduled. This is not a real-world announcement.`,
       career.currentDay,
       'in_universe_generated',
     )
@@ -2913,4 +3075,291 @@ export function setSetting(db: DatabaseSync, key: string, value: string): void {
     `INSERT INTO settings (key, value) VALUES (?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
   ).run(key, value)
+}
+
+function recordEvent(
+  db: DatabaseSync,
+  event: { careerId: string; kind: string; subjectId: string | null; headline: string; body: string; createdOn: string; key: string },
+): void {
+  const existing = db.prepare('SELECT id FROM career_events WHERE idempotency_key = ?').get(event.key)
+  if (existing) return
+  db.prepare(
+    `INSERT INTO career_events (id, career_id, kind, subject_id, headline, body, created_on, idempotency_key)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(randomUUID(), event.careerId, event.kind, event.subjectId, event.headline, event.body, event.createdOn, event.key)
+}
+
+function recordHistory(db: DatabaseSync, careerId: string, personId: string, kind: string, detail: string): void {
+  const career = getCareer(db, careerId)
+  db.prepare(
+    `INSERT INTO person_history (id, career_id, person_id, kind, detail, recorded_on) VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(randomUUID(), careerId, personId, kind, detail, career?.currentDay ?? CAREER_REFERENCE_DAY)
+}
+
+function applyMorale(db: DatabaseSync, person: PersonRecord, moraleDelta: number, relationshipDelta: number): void {
+  db.prepare('UPDATE people SET morale = ?, relationship_management = ? WHERE id = ?').run(
+    clampRating(person.morale + moraleDelta),
+    clampRating(person.relationshipManagement + relationshipDelta),
+    person.id,
+  )
+}
+
+function shiftConfidence(db: DatabaseSync, careerId: string, delta: number): void {
+  if (delta === 0) return
+  db.prepare('UPDATE careers SET board_confidence = MAX(0, MIN(100, board_confidence + ?)) WHERE id = ?').run(delta, careerId)
+}
+
+function settlePlayingTime(db: DatabaseSync, career: CareerRecord): void {
+  const open = db
+    .prepare(`SELECT id, person_id, conversation_id FROM expectations WHERE career_id = ? AND kind = 'playing_time' AND status = 'open'`)
+    .all(career.id) as Array<{ id: string; person_id: string; conversation_id: string | null }>
+  for (const row of open) {
+    const person = getPerson(db, career.id, row.person_id)
+    if (!person) continue
+    const kept = person.starterSlot !== null
+    const outcome = promiseOutcome(kept)
+    applyMorale(db, person, outcome.moraleDelta, outcome.relationshipDelta)
+    db.prepare(`UPDATE expectations SET status = ?, note = ? WHERE id = ?`).run(kept ? 'kept' : 'broken', outcome.note, row.id)
+    shiftConfidence(db, career.id, outcome.confidenceDelta)
+    db.prepare(
+      `INSERT INTO board_decisions (id, career_id, kind, status, amount_cents, note, created_on, decided_on)
+       VALUES (?, ?, 'playing_time', ?, 0, ?, ?, ?)`,
+    ).run(randomUUID(), career.id, kept ? 'kept' : 'broken', outcome.note, career.currentDay, career.currentDay)
+    if (row.conversation_id) {
+      db.prepare(
+        `INSERT INTO messages (id, conversation_id, career_id, sender_kind, sender_name, body, created_on)
+         VALUES (?, ?, ?, 'coach', 'Head coach', ?, ?)`,
+      ).run(randomUUID(), row.conversation_id, career.id, outcome.note, career.currentDay)
+    }
+    recordEvent(db, {
+      careerId: career.id,
+      kind: 'promise',
+      subjectId: person.id,
+      headline: kept ? `${person.displayName} started as promised` : `${person.displayName} was left out`,
+      body: `${outcome.note} Simulated career story.`,
+      createdOn: career.currentDay,
+      key: `promise:${row.id}`,
+    })
+  }
+}
+
+export type CareerEvent = {
+  id: string
+  careerId: string
+  kind: string
+  subjectId: string | null
+  headline: string
+  body: string
+  createdOn: string
+}
+
+export function listCareerEvents(db: DatabaseSync, careerId: string): CareerEvent[] {
+  if (!getCareer(db, careerId)) throw new Error('Career was not found.')
+  const rows = db
+    .prepare('SELECT * FROM career_events WHERE career_id = ? ORDER BY created_on, headline')
+    .all(careerId) as Array<{
+    id: string
+    career_id: string
+    kind: string
+    subject_id: string | null
+    headline: string
+    body: string
+    created_on: string
+  }>
+  return rows.map((row) => ({
+    id: row.id,
+    careerId: row.career_id,
+    kind: row.kind,
+    subjectId: row.subject_id,
+    headline: row.headline,
+    body: row.body,
+    createdOn: row.created_on,
+  }))
+}
+
+export type PersonHistoryRecord = {
+  id: string
+  kind: string
+  detail: string
+  recordedOn: string
+}
+
+export function listPersonHistory(db: DatabaseSync, careerId: string, personId: string): PersonHistoryRecord[] {
+  if (!getPerson(db, careerId, personId)) throw new Error('Player was not found.')
+  const rows = db
+    .prepare('SELECT id, kind, detail, recorded_on FROM person_history WHERE career_id = ? AND person_id = ? ORDER BY recorded_on, id')
+    .all(careerId, personId) as Array<{ id: string; kind: string; detail: string; recorded_on: string }>
+  return rows.map((row) => ({ id: row.id, kind: row.kind, detail: row.detail, recordedOn: row.recorded_on }))
+}
+
+export type ChatMessage = {
+  id: string
+  senderKind: string
+  senderName: string
+  body: string
+  createdOn: string
+}
+
+export type ConversationRecord = {
+  id: string
+  careerId: string
+  personId: string
+  personName: string
+  topic: string
+  status: string
+  createdOn: string
+  messages: ChatMessage[]
+}
+
+function ensurePlayingTimeChat(db: DatabaseSync, careerId: string): void {
+  const existing = db.prepare('SELECT id FROM conversations WHERE career_id = ? AND topic = ?').get(careerId, 'playing_time')
+  if (existing) return
+  const career = getCareer(db, careerId)
+  if (!career) return
+  const speaker = listPeople(db, careerId).find((person) => person.starterSlot === 2 && person.kind !== 'staff')
+    ?? listPeople(db, careerId).find((person) => person.kind !== 'staff')
+  if (!speaker) return
+  const id = randomUUID()
+  try {
+    db.prepare(
+      `INSERT INTO conversations (id, career_id, person_id, topic, status, created_on) VALUES (?, ?, ?, 'playing_time', 'open', ?)`,
+    ).run(id, careerId, speaker.id, career.currentDay)
+  } catch {
+    return
+  }
+  db.prepare(
+    `INSERT INTO messages (id, conversation_id, career_id, sender_kind, sender_name, body, created_on)
+     VALUES (?, ?, ?, 'player', ?, ?, ?)`,
+  ).run(
+    randomUUID(),
+    id,
+    careerId,
+    speaker.displayName,
+    `${speaker.displayName} asks to start the next match. Can you keep me in the lineup?`,
+    career.currentDay,
+  )
+  recordEvent(db, {
+    careerId,
+    kind: 'chat',
+    subjectId: speaker.id,
+    headline: `${speaker.displayName} asked to start`,
+    body: 'Simulated career message. The player asked to start the next match. This is not a sourced interview.',
+    createdOn: career.currentDay,
+    key: `chat-request:${careerId}`,
+  })
+}
+
+export function listConversations(db: DatabaseSync, careerId: string): ConversationRecord[] {
+  if (!getCareer(db, careerId)) throw new Error('Career was not found.')
+  ensurePlayingTimeChat(db, careerId)
+  const rows = db
+    .prepare(
+      `SELECT c.id, c.career_id, c.person_id, c.topic, c.status, c.created_on, p.display_name
+       FROM conversations c JOIN people p ON p.id = c.person_id
+       WHERE c.career_id = ? ORDER BY c.created_on`,
+    )
+    .all(careerId) as Array<{
+    id: string
+    career_id: string
+    person_id: string
+    topic: string
+    status: string
+    created_on: string
+    display_name: string
+  }>
+  return rows.map((row) => ({
+    id: row.id,
+    careerId: row.career_id,
+    personId: row.person_id,
+    personName: row.display_name,
+    topic: row.topic,
+    status: row.status,
+    createdOn: row.created_on,
+    messages: (
+      db.prepare('SELECT id, sender_kind, sender_name, body, created_on FROM messages WHERE conversation_id = ? ORDER BY rowid').all(row.id) as Array<{
+        id: string
+        sender_kind: string
+        sender_name: string
+        body: string
+        created_on: string
+      }>
+    ).map((message) => ({
+      id: message.id,
+      senderKind: message.sender_kind,
+      senderName: message.sender_name,
+      body: message.body,
+      createdOn: message.created_on,
+    })),
+  }))
+}
+
+export function replyToChat(db: DatabaseSync, careerId: string, conversationId: string, choice: string): ConversationRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canEditLineup(career.role)) throw new Error('This role can read team chats and cannot set the lineup.')
+  if (!(CHAT_CHOICES as readonly string[]).includes(choice)) throw new Error('Choose a saved response.')
+  const conversation = listConversations(db, careerId).find((item) => item.id === conversationId)
+  if (!conversation) throw new Error('Conversation was not found.')
+  if (conversation.status !== 'open') throw new Error('This conversation is already saved.')
+  const person = getPerson(db, careerId, conversation.personId)
+  if (!person) throw new Error('Player was not found.')
+  const effect = chatChoiceEffect(choice as (typeof CHAT_CHOICES)[number], person)
+  const beforeCash = accountBalances(db, careerId).find((account) => account.kind === 'team_cash')?.balanceCents ?? 0
+  db.exec('BEGIN')
+  try {
+    applyMorale(db, person, effect.moraleDelta, effect.relationshipDelta)
+    const userLine =
+      choice === 'promise_start'
+        ? 'You start the next match.'
+        : choice === 'bench_this_week'
+          ? 'You will stay on the bench this week.'
+          : 'We will decide closer to the match.'
+    db.prepare(
+      `INSERT INTO messages (id, conversation_id, career_id, sender_kind, sender_name, body, created_on)
+       VALUES (?, ?, ?, 'user', ?, ?, ?)`,
+    ).run(randomUUID(), conversationId, careerId, career.characterName, userLine, career.currentDay)
+    db.prepare(
+      `INSERT INTO messages (id, conversation_id, career_id, sender_kind, sender_name, body, created_on)
+       VALUES (?, ?, ?, 'coach', 'Head coach', ?, ?)`,
+    ).run(randomUUID(), conversationId, careerId, effect.coachLine, career.currentDay)
+    if (effect.expectation) {
+      db.prepare(
+        `INSERT INTO expectations (id, career_id, person_id, conversation_id, kind, status, promised_on, note)
+         VALUES (?, ?, ?, ?, 'playing_time', 'open', ?, ?)`,
+      ).run(randomUUID(), careerId, person.id, conversationId, career.currentDay, `Promised ${person.displayName} a start in the next match.`)
+      if (person.starterSlot === null) {
+        const openSlot = [0, 1, 2].find((slot) => !listPeople(db, careerId).some((item) => item.starterSlot === slot))
+        const slot = openSlot ?? 2
+        db.prepare('UPDATE people SET starter_slot = NULL WHERE career_id = ? AND starter_slot = ?').run(careerId, slot)
+        db.prepare('UPDATE people SET starter_slot = ? WHERE id = ?').run(slot, person.id)
+      }
+    }
+    if (choice === 'bench_this_week') {
+      db.prepare('UPDATE people SET starter_slot = NULL WHERE id = ?').run(person.id)
+    }
+    shiftConfidence(db, careerId, effect.confidenceDelta)
+    db.prepare(
+      `INSERT INTO board_decisions (id, career_id, kind, status, amount_cents, note, created_on, decided_on)
+       VALUES (?, ?, 'playing_time', 'noted', 0, ?, ?, ?)`,
+    ).run(randomUUID(), careerId, effect.boardNote, career.currentDay, career.currentDay)
+    recordEvent(db, {
+      careerId,
+      kind: 'chat',
+      subjectId: person.id,
+      headline: choice === 'promise_start' ? `${person.displayName} was promised the next start` : `${person.displayName} received a lineup answer`,
+      body: `${effect.boardNote} Simulated career story.`,
+      createdOn: career.currentDay,
+      key: `chat-reply:${conversationId}`,
+    })
+    db.prepare(`UPDATE conversations SET status = 'resolved' WHERE id = ?`).run(conversationId)
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+  const cash = accountBalances(db, careerId).find((account) => account.kind === 'team_cash')?.balanceCents ?? 0
+  if (cash !== beforeCash) throw new Error('A chat decision changed club cash.')
+  const saved = listConversations(db, careerId).find((item) => item.id === conversationId)
+  if (!saved) throw new Error('The conversation was not saved.')
+  return saved
 }

@@ -53,6 +53,10 @@ const api = {
   setTactic: (careerId: string, tactic: string) => ipcRenderer.invoke('career:tactic', careerId, tactic),
   setDevelopmentSpeed: (careerId: string, speed: string) => ipcRenderer.invoke('career:development', careerId, speed),
   runTraining: (careerId: string) => ipcRenderer.invoke('career:training', careerId),
+  listConversations: (careerId: string) => ipcRenderer.invoke('chats:list', careerId),
+  replyToChat: (careerId: string, conversationId: string, choice: string) => ipcRenderer.invoke('chats:reply', careerId, conversationId, choice),
+  listEvents: (careerId: string) => ipcRenderer.invoke('news:list', careerId),
+  listPersonHistory: (careerId: string, personId: string) => ipcRenderer.invoke('people:history', careerId, personId),
 }
 
 contextBridge.exposeInMainWorld('rlCenter', api)

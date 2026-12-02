@@ -35,7 +35,10 @@ import {
   listEditorPlayers,
   listFixtures,
   listNotifications,
+  listCareerEvents,
+  listConversations,
   listPeople,
+  listPersonHistory,
   runTraining,
   searchMarket,
   setDevelopmentSpeed,
@@ -43,6 +46,7 @@ import {
   signTransfer,
   openDatabase,
   renameCareer,
+  replyToChat,
   replaceEditorClub,
   setEditorPortrait,
   rolloverSeason,
@@ -256,6 +260,30 @@ async function captureScreens(win: BrowserWindow, directory: string): Promise<vo
     await waitForText('Completed')
     await settle()
     await shot('16-transfer-bank.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openChatDemo()`)
+    await waitForText('start the next match')
+    await settle()
+    await shot('17-chats.png')
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="chat-promise"]')?.click()`)
+    await waitForText('Morale 78')
+    await waitForText('saved the promise')
+    await settle()
+    await shot('18-chat-saved.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openApp('news')`)
+    await waitForText('was promised the next start')
+    await settle()
+    await shot('19-news.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openApp('board')`)
+    await waitForText('playing-time promise')
+    await settle()
+    await shot('20-board.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openApp('squad')`)
+    await waitForText('Squad list')
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="player-zen"]')?.click()`)
+    await waitForText('Fictional career-simulation')
+    await waitForText('Morale 78')
+    await settle()
+    await shot('21-profile.png')
     app.exit(0)
   } catch (error) {
     console.error(error)
@@ -481,6 +509,18 @@ app.whenReady().then(() => {
     if (typeof id !== 'string') throw new Error('Career was not found.')
     return simulateNextFixture(db, id)
   })
+  ipcMain.handle('chats:list', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    return listConversations(db, id)
+  })
+  ipcMain.handle('chats:reply', (_event, careerId: string, conversationId: string, choice: string) =>
+    replyToChat(db, String(careerId), String(conversationId), String(choice)),
+  )
+  ipcMain.handle('news:list', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    return listCareerEvents(db, id)
+  })
+  ipcMain.handle('people:history', (_event, careerId: string, personId: string) => listPersonHistory(db, String(careerId), String(personId)))
   ipcMain.handle('notices:list', (_event, id: string) => {
     if (typeof id !== 'string') throw new Error('Career was not found.')
     return listNotifications(db, id)
