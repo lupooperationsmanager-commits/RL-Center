@@ -10,6 +10,7 @@ export function SetupScreen({
 }) {
   const [launcher, setLauncher] = useState('unset')
   const [probes, setProbes] = useState<Array<{ name: string; status: string; detail: string }>>([])
+  const [plugin, setPlugin] = useState<{ built: boolean; copiesFiles: boolean; destination: string; detail: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -19,7 +20,10 @@ export function SetupScreen({
       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Settings could not be read.'))
     void api()
       .connectionStatus()
-      .then((status) => setProbes(status.probes))
+      .then((status) => {
+        setProbes(status.probes)
+        setPlugin(status.plugin)
+      })
       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The connection check failed.'))
   }, [])
 
@@ -64,6 +68,11 @@ export function SetupScreen({
           </section>
           <section className="panel">
             <h2>Connections</h2>
+            {plugin ? (
+              <p className="money-note">
+                Plugin install: {plugin.detail} Destination {plugin.destination}. Files copied: {plugin.copiesFiles ? 'yes' : 'no'}.
+              </p>
+            ) : null}
             {probes.map((probe) => (
               <div className="roster-person" key={probe.name}>
                 <span>{probe.name} · {probe.status}</span>

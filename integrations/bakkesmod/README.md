@@ -1,6 +1,6 @@
 # rlcenter_career.dll
 
-This repository does not contain the BakkesMod SDK, and it does not build `rlcenter_career.dll`.
+The plugin source is `native/rlcenter_career`. This repository does not contain the BakkesMod SDK. Configuring that project on Linux is refused, and `rlcenter_career.dll` has not been compiled.
 
 BakkesMod plugins are C++ libraries loaded with `plugin load` from `%APPDATA%\bakkesmod\bakkesmod\plugins\`. The SDK that ships with BakkesMod, or the current [BakkesModSDK](https://github.com/bakkesmodorg/BakkesModSDK) tree, is required before that DLL can be compiled. A plugin tutorial current as of December 2025 is published at https://bakkesplugins.com/wiki/bakkesmod-sdk/plugin-tutorial/starting-a-plugin.
 

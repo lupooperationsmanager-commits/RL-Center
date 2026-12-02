@@ -15,11 +15,11 @@ The first Electron shots stay in `docs/screenshots/milestone-1/`. The squad upgr
 | 04 Supplied artwork | tested | Logo, wallpaper, seven 512×512 icons, and both league marks are the supplied files and are shown with `object-fit: contain`. 125% Windows scaling was not checked. |
 | 05 Design system | in_progress | Shared dark/blue panels, cards, and buttons are in `apps/desktop/src/styles.css`. |
 | 06 Electron foundation | tested | Context isolation on, node integration off, typed preload. `npm test` and `npm run typecheck` passed. Electron launched on Linux. |
-| 07 Windows installer | in_progress | `installer/rl-center.nsi` is an unsigned user-level script. It installs under `%LOCALAPPDATA%\RL center` and does not name RL Career Hub. It has not been compiled or run on Windows. |
+| 07 Windows installer | in_progress | `installer/rl-center.nsi` and `scripts/windows/build-app.ps1` are ready for a Windows machine. Neither has been compiled or run. The script is unsigned and installs under `%LOCALAPPDATA%\RL center`. |
 | 08 Setup diagnostics | in_progress | Setup now prints the connection probes. On this Linux session every probe stays not checked or missing, and Play Match stays off. Steam or Epic can be saved. Nothing is marked connected. |
 | 09 Welcome | tested | `01-welcome.png` shows the supplied logo and PRESS ANYTHING TO START. The Hub set has no welcome shot (`reference_missing`). |
 | 10 Main menu | tested | `02-main-menu.png` matches `reference/original_rl_career_hub/screenshots/01-main-menu.jpg`: three cards, Setup, Exit. Accent is blue. Arrow-key focus is covered by a unit test. |
-| 11 Database | in_progress | SQLite careers, settings, accounts, and a balanced opening journal. Schema version 8 adds `fixtures.result_source`, `plugin_events`, and `car_presets`. Older saves are altered in place. Not the full step 11 schema. |
+| 11 Database | in_progress | Schema version 9 adds a car-preset decal column. `result_source` can be `simulated`, `mock_bridge`, or `rocket_league`. A `rocket_league` row is written only when the caller reports a Windows live handshake. Older saves are altered in place. |
 | 12 Roster import | in_progress | `data/seed/rosters.json` from the workbook: 20, 14, 24, and 16 rows. 2027 CRL players are empty. |
 | 13–15 Identities, logos, browser | not_started | Careers copy the roster they were created with. Placeholder team badges are not shipped. |
 | 16 New career | in_progress | Role path, team choice, rating, and save are implemented. Capture created a Road to Champion save for Gentle Mates. The team and form screens were not separately shot. |
@@ -33,7 +33,7 @@ The first Electron shots stay in `docs/screenshots/milestone-1/`. The squad upgr
 | 31–35 Bank and payroll | in_progress | The earlier bank shot credited zen's $50,000 salary and $5,000 signing bonus to the account named after the person controlling the career. That was a real recipient bug. Each person now has an account linked by person id. `08-bank.png` shows zen personal bank at $55,000.00 and Atow. and Vatira at $0.00. Lupo's unlinked account is not shown. A wage posted to the controller is moved onto the contracted person when the save is opened, without a second copy. A coach and a second player are covered by tests. Transfer installments stay a club expense. Day 1 through day 36 still pays once. A wage-budget approval does not create cash. A CEO cash injection does. Prize money is a separate credit. |
 | 36–39 Competitions | in_progress | A career creates a simulated regional table and up to eight group fixtures from the saved snapshot. After those matches, the save adds semifinals when four or more teams are ranked, otherwise a final. The format is labeled a customizable career simulation. One simulated win gave Gentle Mates 3 points in `09-standings.png`. Official results are not overwritten. 2027 CRL schools still have no invented players. Real RLCS and CRL bracket documents are not imported. |
 | 40 Season rollover | in_progress | When the final is saved, one trophy is written and a $100,000.00 RL center season prize is deposited once if the user's club wins. A championship bonus is paid only then, to the contracted person. `11-champion.png` shows Gentle Mates, season 2, and team cash $2,540,500.00 after the $100,000.00 prize and the $2,500.00 bonus. Rollover archives the table, resets the live table, and keeps contracts, cash, and the saved roster. A second rollover is refused while the new season is in progress. |
-| 41–45 Rocket League connection | in_progress | The authenticated message rules live in `packages/bridge-protocol`. This build does not open port 27401 and does not ship `rlcenter_career.dll`, because the BakkesMod SDK is not in the repository. See `integrations/bakkesmod/README.md`. |
+| 41–45 Rocket League connection | in_progress | Plugin source is `native/rlcenter_career`. CMake on this host stopped with the Windows refusal. Compiling the plugin file failed because `bakkesmod/plugin/bakkesmodplugin.h` is not in the repo. The localhost bridge is tested, and the Electron app does not open port 27401. |
 | 46–50 LAN and release | not_started | LAN stays `not_verified`. A shared public IP is not treated as a connection. No two-machine test has been run. |
 
 ## Squad upgrade, 1 December 2026
@@ -72,8 +72,20 @@ Steam, Epic, Rocket League launch, BakkesMod, `rlcenter_career.dll`, replays, RL
 
 1. Install Rocket League through Steam or Epic and install BakkesMod.
 2. Build `rlcenter_career.dll` with the BakkesMod SDK that ships with BakkesMod, or from https://github.com/bakkesmodorg/BakkesModSDK. Place it in `%APPDATA%\bakkesmod\bakkesmod\plugins\` and load it with `plugin load rlcenter_career`.
-3. The plugin must speak protocol version 1 on `127.0.0.1:27401`, starting with an authenticated `hello`. This application does not open that port yet.
+3. The plugin must speak protocol version 1 on `127.0.0.1:27401`, starting with an authenticated `hello`. The Electron app does not open that port while Play Match is off.
 4. Open RL center, load a Road to Champion career, open the next match, and confirm Play Match becomes available only after the live handshake.
 5. Play an eligible match, then confirm the saved score, standings, and player statistics match the game and that `result_source` is not `mock_bridge` or `simulated`.
 6. Reopen the career and confirm the same score is still there.
 7. Compile `installer/rl-center.nsi` and confirm the install folder is `%LOCALAPPDATA%\RL center` and that RL Career Hub is untouched.
+
+## Windows plugin phase, 1 December 2026
+
+`npm test` passed 35 tests. `npm run typecheck` passed.
+
+The C++ plugin in `native/rlcenter_career` uses the public BakkesMod plugin class, `HookEventWithCaller`, `UnhookEvent`, `PriWrapper` match stats, and `TeamWrapper::GetScore`. `cmake` on this Linux host exited 1 with the project's own refusal: the DLL is a Windows plugin and the SDK is not vendored. `g++` compiled the session-file reader, which reported that no session was armed, and compiled the non-Windows bridge stub. `g++` then stopped on `RLCenterCareer.cpp` because `bakkesmod/plugin/bakkesmodplugin.h` does not exist here. No `rlcenter_career.dll` was produced.
+
+The local bridge accepts one authenticated result on `127.0.0.1` and rejects a bad token. That test does not write a career. Filing `result_source = rocket_league` requires `platform: win32` and `pluginHandshake: live`. A Linux call leaves the fixture scheduled. A cancel leaves the score empty. A head coach cannot file the result. The unit that passes the Windows gate is a logic check. It did not talk to Rocket League.
+
+RLBot v5 is the chosen target and is still described as pre-release at https://wiki.rlbot.org/v5/framework/v5/. Career difficulty maps to the documented Psyonix skills Beginner, Rookie, Pro, and Allstar. The match plan is not launched, and it does not force a decal.
+
+Play Match stays disabled. The plugin install plan copies nothing. `docs/WINDOWS_INTEGRATION.md` is the Windows check list. Steam, Epic, Rocket League, BakkesMod, the DLL, RLBot, replays, LAN, and the installer remain NOT VERIFIED.

@@ -189,12 +189,12 @@ export function probeConnections(input: {
             ? 'A live handshake was reported by the caller. This repository build has not demonstrated that handshake.'
             : input.pluginHandshake === 'mock'
               ? 'Mock bridge only. rlcenter_career.dll is not loaded and port 27401 is not open.'
-              : 'rlcenter_career.dll is not loaded. The BakkesMod SDK is not in this repository, so the DLL was not built.',
+              : 'The C++ source is in native/rlcenter_career. rlcenter_career.dll was not compiled, and port 27401 is not open in the app.',
       },
       {
         name: 'RLBot',
         status: 'not_checked',
-        detail: 'RLBot has not been verified.',
+        detail: 'RLBot v5 is the chosen target and is still pre-release. It is not installed or started.',
       },
       {
         name: 'Replay folder',
@@ -207,5 +207,106 @@ export function probeConnections(input: {
         detail: 'Two computers have not joined a session. A shared public IP is not a connection.',
       },
     ],
+  }
+}
+
+export type SessionPhase = 'disconnected' | 'connecting' | 'authenticated' | 'match_ready' | 'match_active' | 'completed' | 'error'
+
+/** Map a bridge transcript onto the connection states used by Match Center. */
+export function sessionPhase(messages: BridgeMessage[], expectedToken: string, lineupReady: boolean): { phase: SessionPhase; detail: string } {
+  if (!lineupReady) return { phase: 'disconnected', detail: 'The saved lineup is not ready for a played match.' }
+  if (messages.length === 0) return { phase: 'match_ready', detail: 'The lineup is saved. No plugin message has arrived.' }
+  const outcome = reduceBridge(messages, expectedToken)
+  if (outcome.status === 'rejected') return { phase: 'error', detail: outcome.reason }
+  if (outcome.status === 'cancelled') return { phase: 'error', detail: outcome.reason }
+  if (outcome.status === 'result') return { phase: 'completed', detail: 'The bridge validated a result.' }
+  if (messages[0]?.type !== 'hello') return { phase: 'connecting', detail: 'The first message was not hello.' }
+  if (!messages.some((message) => message.type === 'match-start')) {
+    return { phase: 'authenticated', detail: 'The token was accepted. The match has not started.' }
+  }
+  return { phase: 'match_active', detail: 'A match is open on the local bridge.' }
+}
+
+export function canFileRocketLeagueResult(gate: { platform: string; pluginHandshake: 'none' | 'mock' | 'live' }): boolean {
+  return gate.platform === 'win32' && gate.pluginHandshake === 'live'
+}
+
+export function refusePlayUnlessReady(playReady: boolean): void {
+  if (!playReady) {
+    throw new Error('Play Match stays off until Rocket League, BakkesMod, and rlcenter_career.dll complete a live handshake.')
+  }
+}
+
+/** RLBot v5 is pre-release. Psyonix skill names are the four values its match file documents. */
+export const RLBOT_TARGET = {
+  name: 'RLBot v5',
+  maturity: 'pre-release',
+  reference: 'https://wiki.rlbot.org/v5/framework/v5/',
+  skills: ['Beginner', 'Rookie', 'Pro', 'Allstar'] as const,
+}
+
+const PSYONIX_SKILL: Record<string, (typeof RLBOT_TARGET.skills)[number]> = {
+  beginner: 'Beginner',
+  amateur: 'Beginner',
+  semi_pro: 'Rookie',
+  professional: 'Rookie',
+  world_class: 'Pro',
+  legendary: 'Allstar',
+  ultimate: 'Allstar',
+}
+
+export function rlbotMatchPlan(input: {
+  difficulty: string
+  launcher: 'steam' | 'epic'
+  playerName: string
+  teammates: string[]
+  opponents: string[]
+}): { toml: string; launched: false; decalForced: false; skill: string; note: string } {
+  const skill = PSYONIX_SKILL[input.difficulty] ?? 'Rookie'
+  const launcher = input.launcher === 'epic' ? 'Epic' : 'Steam'
+  const cars = [
+    `[[cars]]\nteam = 0\ntype = "Human"\nname = "${input.playerName.replaceAll('"', '')}"`,
+    ...input.teammates.map((name) => `[[cars]]\nteam = 0\ntype = "Psyonix"\nskill = "${skill}"\nname = "${name.replaceAll('"', '')}"`),
+    ...input.opponents.map((name) => `[[cars]]\nteam = 1\ntype = "Psyonix"\nskill = "${skill}"\nname = "${name.replaceAll('"', '')}"`),
+  ]
+  const toml = [
+    '#:schema https://rlbot.org/schemas/match.json',
+    '[rlbot]',
+    `launcher = "${launcher}"`,
+    'auto_start_agents = true',
+    '',
+    '[match]',
+    'game_mode = "Soccar"',
+    'game_map_upk = "Stadium_P"',
+    'existing_match_behavior = "Restart"',
+    '',
+    ...cars,
+    '',
+    '[mutators]',
+    'match_length = "FiveMinutes"',
+    '',
+  ].join('\n')
+  return {
+    toml,
+    launched: false,
+    decalForced: false,
+    skill,
+    note: 'RLBot v5 is still pre-release. This plan was not sent to RLBot, and no team decal was written.',
+  }
+}
+
+export function pluginInstallPlan(): {
+  dllName: 'rlcenter_career.dll'
+  built: false
+  destination: string
+  copiesFiles: false
+  detail: string
+} {
+  return {
+    dllName: 'rlcenter_career.dll',
+    built: false,
+    destination: '%APPDATA%\\bakkesmod\\bakkesmod\\plugins\\rlcenter_career.dll',
+    copiesFiles: false,
+    detail: 'The C++ source is in native/rlcenter_career. No DLL has been compiled, so install and repair copy nothing.',
   }
 }

@@ -509,11 +509,13 @@ function MatchCenter({
   const playable = canPlayMatch(career.role)
   const plugin = connection?.probes.find((probe) => probe.name === 'RL center plugin')
   const source =
-    fixture?.resultSource === 'mock_bridge'
-      ? 'Mock bridge. Not a Rocket League match.'
-      : fixture?.status === 'simulated'
-        ? 'Career simulation. Not a Rocket League match.'
-        : 'Scheduled. No result is saved.'
+    fixture?.resultSource === 'rocket_league'
+      ? 'Rocket League result from the authenticated bridge.'
+      : fixture?.resultSource === 'mock_bridge'
+        ? 'Mock bridge. Not a Rocket League match.'
+        : fixture?.status === 'simulated'
+          ? 'Career simulation. Not a Rocket League match.'
+          : 'Scheduled. No result is saved.'
   return (
     <section className="panel match-center">
       <div className="squad-head">
@@ -528,10 +530,25 @@ function MatchCenter({
         <strong>{fixture?.opponentScore ?? '–'}</strong>
         <span>{fixture?.opponentName ?? 'Opponent'}</span>
       </div>
+      <p className="connection-pill">Bridge disconnected. RLBot v5 was not started.</p>
       <p>{source}</p>
+      <p>
+        {starters.map((person) => `${person.displayName} ${person.goals} goals, ${person.shots} shots`).join(' · ')}
+        {' · '}
+        Table {row ? `${row.points} pts from ${row.played} played` : '0 pts'}
+      </p>
       {connection && !connection.playReady ? <p className="money-note">Play Match stays off. {plugin?.detail}</p> : null}
       <div className="slot-row">
-        <button type="button" className="primary" data-testid="play-match" disabled={!connection?.playReady}>
+        <button
+          type="button"
+          className="primary"
+          data-testid="play-match"
+          disabled={!connection?.playReady}
+          onClick={() => {
+            setError(null)
+            void api().playMatch().catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Play Match did not start.'))
+          }}
+        >
           Play Match in Rocket League
         </button>
         {fixture?.status === 'scheduled' ? (

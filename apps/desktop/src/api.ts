@@ -303,7 +303,12 @@ export type RlCenterApi = {
   replyToChat: (careerId: string, conversationId: string, choice: string) => Promise<Conversation>
   listEvents: (careerId: string) => Promise<CareerEvent[]>
   listPersonHistory: (careerId: string, personId: string) => Promise<PersonHistoryRecord[]>
-  connectionStatus: () => Promise<{ playReady: boolean; probes: Array<{ name: string; status: string; detail: string }> }>
+  playMatch: () => Promise<never>
+  connectionStatus: () => Promise<{
+    playReady: boolean
+    probes: Array<{ name: string; status: string; detail: string }>
+    plugin: { built: boolean; copiesFiles: boolean; destination: string; detail: string }
+  }>
   runMockBridge: (careerId: string) => Promise<Fixture>
   getCarPreset: (careerId: string, personId: string) => Promise<CarPreset>
   setCarPreset: (careerId: string, personId: string, input: CarPresetInput) => Promise<CarPreset>
@@ -316,6 +321,7 @@ export type CarPreset = {
   boost: string
   trail: string
   goalExplosion: string
+  decal: string
   forceTeamDecal: 0
   provenance: 'unknown' | 'user_selected'
 }
@@ -327,6 +333,7 @@ export type CarPresetInput = {
   boost: string
   trail: string
   goalExplosion: string
+  decal?: string
 }
 
 export type MarketPlayer = EditorPlayer & {
