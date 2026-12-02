@@ -489,12 +489,21 @@ function MatchCenter({
   onClose: () => void
   onChanged: () => void
 }) {
-  const [connection, setConnection] = useState<{ playReady: boolean; probes: Array<{ name: string; status: string; detail: string }> } | null>(null)
+  const [connection, setConnection] = useState<{
+    playReady: boolean
+    probes: Array<{ name: string; status: string; detail: string }>
+    bridge?: { listening: boolean; authenticated: boolean; lastError: string | null }
+  } | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [planNote, setPlanNote] = useState('The offline match plan has not been read.')
   useEffect(() => {
     void api().connectionStatus().then(setConnection).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The connection check failed.'))
-  }, [])
+    void api()
+      .matchPlan(career.id)
+      .then((plan) => setPlanNote(plan.launched ? plan.note : `${plan.note} Skill ${plan.skill || 'unset'}.`))
+      .catch((caught: unknown) => setPlanNote(caught instanceof Error ? caught.message : 'The offline match plan was not prepared.'))
+  }, [career.id])
   const scheduled =
     fixtures.find((item) => item.status === 'scheduled' && involvesCareer(item, career.teamId)) ??
     fixtures.find((item) => item.status === 'scheduled') ??
@@ -507,7 +516,8 @@ function MatchCenter({
   )
   const row = standings.find((item) => item.teamId === career.teamId)
   const playable = canPlayMatch(career.role)
-  const plugin = connection?.probes.find((probe) => probe.name === 'RL center plugin')
+  const plugin = connection?.probes.find((probe) => probe.name === 'Career DLL')
+  const bridge = connection?.probes.find((probe) => probe.name === 'Local bridge')
   const source =
     fixture?.resultSource === 'rocket_league'
       ? 'Rocket League result from the authenticated bridge.'
@@ -530,7 +540,11 @@ function MatchCenter({
         <strong>{fixture?.opponentScore ?? '–'}</strong>
         <span>{fixture?.opponentName ?? 'Opponent'}</span>
       </div>
-      <p className="connection-pill">Bridge disconnected. RLBot v5 was not started.</p>
+      <p className="connection-pill">
+        {bridge?.detail ?? 'The local bridge has not reported.'}
+        {connection?.bridge?.authenticated ? ' Plugin authenticated.' : ' Plugin not authenticated.'}
+        {' '}RLBot v5 was not started.
+      </p>
       <p>{source}</p>
       <p>
         {starters.map((person) => `${person.displayName} ${person.goals} goals, ${person.shots} shots`).join(' · ')}
@@ -538,6 +552,7 @@ function MatchCenter({
         Table {row ? `${row.points} pts from ${row.played} played` : '0 pts'}
       </p>
       {connection && !connection.playReady ? <p className="money-note">Play Match stays off. {plugin?.detail}</p> : null}
+      <p className="money-note">{planNote}</p>
       <div className="slot-row">
         <button
           type="button"
@@ -546,7 +561,7 @@ function MatchCenter({
           disabled={!connection?.playReady}
           onClick={() => {
             setError(null)
-            void api().playMatch().catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Play Match did not start.'))
+            void api().playMatch(career.id).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Play Match did not start.'))
           }}
         >
           Play Match in Rocket League
@@ -590,7 +605,7 @@ function MatchCenter({
       <div className="starter-desk">
         {starters.map((person) => (
           <article key={person.id}>
-            <Portrait name={person.displayName} src={person.portraitDataUrl} size={72} />
+            <Portrait name={person.displayName} src={person.portraitDataUrl} size={112} />
             <strong>{person.displayName}</strong>
             <span>OVR {person.ovr}</span>
             <span>{person.goals} goals · {person.assists} assists · {person.saves} saves · {person.shots} shots</span>

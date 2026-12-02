@@ -36,9 +36,21 @@ describe('bridge protocol', () => {
     expect(cancelled.status).toBe('cancelled')
   })
 
-  it('keeps Play Match off unless a Windows live handshake is reported', () => {
-    expect(probeConnections({ platform: 'linux', launcher: 'steam', rocketLeagueFound: false, bakkesModFound: false, pluginHandshake: 'none' }).playReady).toBe(false)
-    expect(probeConnections({ platform: 'win32', launcher: 'steam', rocketLeagueFound: true, bakkesModFound: true, pluginHandshake: 'mock' }).playReady).toBe(false)
-    expect(probeConnections({ platform: 'win32', launcher: 'steam', rocketLeagueFound: true, bakkesModFound: true, pluginHandshake: 'live' }).playReady).toBe(true)
+  it('keeps Play Match off unless every Windows check is true', () => {
+    const ready = {
+      platform: 'win32',
+      launcher: 'steam',
+      rocketLeagueFound: true,
+      rocketLeagueRunning: true,
+      bakkesModFound: true,
+      pluginDllFound: true,
+      bridgeListening: true,
+      pluginAuthenticated: true,
+    }
+    expect(probeConnections({ ...ready, platform: 'linux' }).playReady).toBe(false)
+    expect(probeConnections({ ...ready, pluginAuthenticated: false }).playReady).toBe(false)
+    expect(probeConnections({ ...ready, pluginDllFound: false }).playReady).toBe(false)
+    expect(probeConnections({ ...ready, bridgeListening: false }).playReady).toBe(false)
+    expect(probeConnections(ready).playReady).toBe(true)
   })
 })

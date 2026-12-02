@@ -1,8 +1,8 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { app, BrowserWindow, ipcMain } from 'electron'
-import { pluginInstallPlan, probeConnections, refusePlayUnlessReady } from '@rl-center/bridge-protocol'
-import { APP_ID, PRODUCT_NAME, sniffImage, type CreateCareerInput } from '@rl-center/domain'
+import { pluginInstallPlan, probeConnections, refusePlayUnlessReady, rlbotMatchPlan, startCareerBridge, type CareerBridge } from '@rl-center/bridge-protocol'
+import { APP_ID, PRODUCT_NAME, canPlayMatch, sniffImage, type CreateCareerInput } from '@rl-center/domain'
 import {
   accountBalances,
   advanceCareerDay,
@@ -53,6 +53,7 @@ import {
   setCarPreset,
   setEditorPortrait,
   runMockBridge,
+  acceptPluginEvent,
   rolloverSeason,
   setPersonOvr,
   setPortraitPath,
@@ -300,6 +301,11 @@ async function captureScreens(win: BrowserWindow, directory: string): Promise<vo
     await waitForText('3')
     await settle()
     await shot('23-mock-result.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openApp('setup')`)
+    await waitForText('Local bridge')
+    await waitForText('Electron is listening on 127.0.0.1:27401.')
+    await settle()
+    await shot('24-setup.png')
     app.exit(0)
   } catch (error) {
     console.error(error)
@@ -307,10 +313,72 @@ async function captureScreens(win: BrowserWindow, directory: string): Promise<vo
   }
 }
 
+let activeBridge: CareerBridge | null = null
+
 app.whenReady().then(() => {
   mkdirSync(userData, { recursive: true })
   mkdirSync(path.join(userData, 'careers'), { recursive: true })
   const db = openDatabase(databaseFile)
+  let careerBridge: CareerBridge | null = null
+  let bridgeError: string | null = null
+  const bridgeReady = startCareerBridge({
+    port: 27401,
+    onTerminal: (event) => {
+      try {
+        acceptPluginEvent(db, event.session.careerId, event.messages, event.session.token)
+      } catch (error) {
+        bridgeError = error instanceof Error ? error.message : 'The bridge event was not saved.'
+      }
+    },
+  })
+    .then((bridge) => {
+      careerBridge = bridge
+      activeBridge = bridge
+    })
+    .catch((error: unknown) => {
+      bridgeError = error instanceof Error ? error.message : 'The local bridge did not start.'
+    })
+  const installState = () => {
+    if (process.platform !== 'win32') {
+      return { rocketLeagueFound: false, rocketLeagueRunning: false, bakkesModFound: false, pluginDllFound: false }
+    }
+    const root = process.env.APPDATA ?? ''
+    const candidates = [
+      'C:\\Program Files\\Epic Games\\rocketleague\\Binaries\\Win64\\RocketLeague.exe',
+      'C:\\Program Files (x86)\\Steam\\steamapps\\common\\rocketleague\\Binaries\\Win64\\RocketLeague.exe',
+    ]
+    return {
+      rocketLeagueFound: candidates.some((item) => existsSync(item)),
+      rocketLeagueRunning: false,
+      bakkesModFound: existsSync(path.join(root, 'bakkesmod', 'bakkesmod', 'bakkesmod.exe')),
+      pluginDllFound: existsSync(path.join(root, 'bakkesmod', 'bakkesmod', 'plugins', 'rlcenter_career.dll')),
+    }
+  }
+  const connectionSnapshot = () => {
+    const health = careerBridge?.health()
+    const found = installState()
+    return {
+      ...probeConnections({
+        platform: process.platform,
+        launcher: getSetting(db, 'launcher') ?? 'unset',
+        ...found,
+        bridgeListening: Boolean(health && health.phase !== 'stopped'),
+        pluginAuthenticated: health?.authenticated === true,
+      }),
+      plugin: pluginInstallPlan(),
+      bridge: health ?? {
+        listening: false,
+        address: '127.0.0.1' as const,
+        port: 27401,
+        phase: 'stopped' as const,
+        authenticated: false,
+        sessionId: null,
+        careerId: null,
+        fixtureId: null,
+        lastError: bridgeError,
+      },
+    }
+  }
   const seed = loadSeed()
 
   const findTeam = (sheet: string, teamId: string): RosterTeam => {
@@ -566,26 +634,73 @@ app.whenReady().then(() => {
     if (!getCareer(db, id)) throw new Error('Career was not found.')
     return { accounts: accountBalances(db, id), lines: journalLines(db, id) }
   })
-  ipcMain.handle('connection:status', () => ({
-    ...probeConnections({
-      platform: process.platform,
-      launcher: getSetting(db, 'launcher') ?? 'unset',
-      rocketLeagueFound: false,
-      bakkesModFound: false,
-      pluginHandshake: 'none',
-    }),
-    plugin: pluginInstallPlan(),
-  }))
-  ipcMain.handle('bridge:play', () => {
-    const status = probeConnections({
-      platform: process.platform,
-      launcher: getSetting(db, 'launcher') ?? 'unset',
-      rocketLeagueFound: false,
-      bakkesModFound: false,
-      pluginHandshake: 'none',
+  ipcMain.handle('connection:status', async () => {
+    await bridgeReady
+    return connectionSnapshot()
+  })
+  ipcMain.handle('plugin:repair', () => {
+    throw new Error('Nothing was copied. rlcenter_career.dll has not been compiled, so install and repair did not change any files.')
+  })
+  const offlinePlan = (careerId: string) => {
+    const career = getCareer(db, careerId)
+    if (!career) throw new Error('Career was not found.')
+    const launcher = getSetting(db, 'launcher')
+    const starters = listPeople(db, careerId)
+      .filter((person) => person.starterSlot !== null && person.kind !== 'staff')
+      .sort((left, right) => (left.starterSlot ?? 0) - (right.starterSlot ?? 0))
+    const human = starters.find((person) => person.kind === 'created')
+    const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled')
+    const opponents = seed.entries.find((entry) => entry.sheet === career.sheet && entry.teamId === fixture?.opponentTeamId)?.players ?? []
+    if (launcher !== 'steam' && launcher !== 'epic') {
+      return { launched: false as const, decalForced: false as const, skill: '', toml: '', note: 'Choose Steam or Epic in Setup before an offline match can be prepared.' }
+    }
+    if (!human) {
+      return { launched: false as const, decalForced: false as const, skill: '', toml: '', note: 'The created career player is not in the starting three, so an offline match was not prepared.' }
+    }
+    const teammates = starters.filter((person) => person.id !== human.id).map((person) => person.displayName)
+    if (teammates.length !== 2 || opponents.length < 3 || !fixture) {
+      return {
+        launched: false as const,
+        decalForced: false as const,
+        skill: '',
+        toml: '',
+        note: 'The saved lineup does not have two teammates and three named opponents, so the offline match was not prepared.',
+      }
+    }
+    return rlbotMatchPlan({
+      difficulty: career.difficulty,
+      launcher,
+      playerName: human.displayName,
+      teammates,
+      opponents: opponents.slice(0, 3),
     })
-    refusePlayUnlessReady(status.playReady)
-    throw new Error('The live bridge was not started. rlcenter_career.dll is not loaded.')
+  }
+  ipcMain.handle('bridge:plan', (_event, careerId: string) => {
+    if (typeof careerId !== 'string') throw new Error('No career was selected.')
+    return offlinePlan(careerId)
+  })
+  ipcMain.handle('bridge:play', async (_event, careerId: string) => {
+    await bridgeReady
+    if (typeof careerId !== 'string') throw new Error('No career was selected.')
+    const career = getCareer(db, careerId)
+    if (!career) throw new Error('Career was not found.')
+    if (!canPlayMatch(career.role)) throw new Error('This role cannot file a played match.')
+    refusePlayUnlessReady(connectionSnapshot().playReady)
+    if (!careerBridge) throw new Error('The local bridge is not listening.')
+    const plan = offlinePlan(careerId)
+    if (!plan.toml) throw new Error(plan.note)
+    const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled')
+    if (!fixture) throw new Error('No scheduled match is saved.')
+    const human = listPeople(db, careerId).find((person) => person.kind === 'created' && person.starterSlot !== null)
+    if (!human) throw new Error('The created career player is not in the starting three.')
+    const session = careerBridge.arm({ careerId, fixtureId: fixture.id })
+    const root = process.env.APPDATA
+    if (!root) throw new Error('APPDATA is not set, so the plugin session was not written.')
+    writeFileSync(
+      path.join(root, 'bakkesmod', 'rlcenter_session.json'),
+      JSON.stringify({ token: session.token, fixtureId: session.fixtureId, playerName: human.displayName }),
+    )
+    return { armed: true, launched: false as const, fixtureId: fixture.id, detail: 'The session is armed on 127.0.0.1:27401. Rocket League was not launched by this build.' }
   })
   ipcMain.handle('bridge:mock', (_event, id: string) => runMockBridge(db, String(id)))
   ipcMain.handle('preset:get', (_event, careerId: string, personId: string) => getCarPreset(db, String(careerId), String(personId)))
@@ -608,6 +723,10 @@ app.whenReady().then(() => {
   })
 
   createWindow()
+})
+
+app.on('before-quit', () => {
+  void activeBridge?.stop()
 })
 
 app.on('window-all-closed', () => {

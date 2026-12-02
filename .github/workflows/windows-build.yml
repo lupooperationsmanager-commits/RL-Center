@@ -1,0 +1,40 @@
+name: Windows build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  plugin:
+    name: Compile rlcenter_career.dll
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the public BakkesMod SDK
+        shell: pwsh
+        run: git clone --depth 1 https://github.com/bakkesmodorg/BakkesModSDK.git "$env:RUNNER_TEMP\BakkesModSDK"
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cmake -S native/rlcenter_career -B native/rlcenter_career/build -DBAKKESMOD_SDK_DIR="$env:RUNNER_TEMP\BakkesModSDK"
+          cmake --build native/rlcenter_career/build --config Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rlcenter_career
+          path: native/rlcenter_career/build/Release/rlcenter_career.dll
+
+  app:
+    name: Test and compile the Electron app
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build -w @rl-center/desktop

@@ -15,10 +15,10 @@ cmake --build build --config Release
 
 4. The expected output is `rlcenter_career.dll`. Copy it only after you approve the copy, into `%APPDATA%\bakkesmod\bakkesmod\plugins\`.
 5. In BakkesMod press F6 and run `plugin load rlcenter_career`.
-6. RL center writes `%APPDATA%\bakkesmod\rlcenter_session.json` only after Play Match is armed. The file holds the session token, fixture id, and player name. The plugin must not log the token.
-7. The plugin connects to `127.0.0.1:27401` and speaks protocol version 1: `hello`, `match-start`, `match-result`, and `match-cancel`.
+6. RL center writes `%APPDATA%\bakkesmod\rlcenter_session.json` only after Play Match is armed on Windows. The file holds the session token, fixture id, and player name. The plugin must not log the token. The renderer never receives the token.
+7. Electron listens on `127.0.0.1:27401` for the life of the app. The plugin speaks protocol version 1: `hello`, `match-start`, `match-update`, `match-result`, and `match-cancel`. A result becomes `rocket_league` only when the DLL file is present on Windows.
 
-SDK calls in the source are limited to the public plugin class, `HookEventWithCaller`, `UnhookEvent`, `ServerWrapper`, `PriWrapper` match stats, and `TeamWrapper::GetScore`. Those names come from the BakkesMod SDK headers and the BakkesPlugins function list. They were not compiled against the SDK in this environment.
+The CMake target links `lib/pluginsdk.lib`, which is the library in the public SDK. The source uses `HookEventWithCaller<ServerWrapper>`, `UnhookEvent`, `GetPRIs`, `GetTeams`, `GetScore`, and the PRI match counters. Those signatures were checked against a local clone of https://github.com/bakkesmodorg/BakkesModSDK. The clone is not in this repository. This Linux machine did not compile the DLL. `.github/workflows/windows-build.yml` is the Windows compile.
 
 ## RLBot
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import {
   ATTRIBUTE_KEYS,
@@ -42,7 +43,7 @@ import {
   type PlayStyle,
   type SeriesLength,
 } from '@rl-center/domain'
-import { canFileRocketLeagueResult, mockCancelScript, mockMatchScript, reduceBridge, type BridgeMessage } from '@rl-center/bridge-protocol'
+import { mockCancelScript, mockMatchScript, reduceBridge, type BridgeMessage } from '@rl-center/bridge-protocol'
 
 export type RosterTeam = {
   sheet: string
@@ -3581,13 +3582,14 @@ export function cancelMockBridge(db: DatabaseSync, careerId: string): FixtureRec
   return applyMockSession(db, career, fixture, mockCancelScript(MOCK_BRIDGE_TOKEN, fixture.id, randomUUID()), MOCK_BRIDGE_TOKEN)
 }
 
-export function settleLiveResult(
-  db: DatabaseSync,
-  careerId: string,
-  messages: BridgeMessage[],
-  token: string,
-  gate: { platform: string; pluginHandshake: 'none' | 'mock' | 'live' },
-): FixtureRecord {
+function careerDllInstalled(): boolean {
+  if (process.platform !== 'win32') return false
+  const root = process.env.APPDATA
+  if (!root) return false
+  return existsSync(`${root}\\bakkesmod\\bakkesmod\\plugins\\rlcenter_career.dll`)
+}
+
+export function acceptPluginEvent(db: DatabaseSync, careerId: string, messages: BridgeMessage[], token: string): FixtureRecord {
   const career = getCareer(db, careerId)
   if (!career) throw new Error('Career was not found.')
   if (!canPlayMatch(career.role)) throw new Error('This role cannot file a played match. Simulate the fixture for a career-simulation result.')
@@ -3598,8 +3600,15 @@ export function settleLiveResult(
   if (outcome.status === 'pending') throw new Error('The bridge has not finished the match.')
   if (outcome.fixtureId !== fixture.id) throw new Error('The bridge named a different match. Nothing was written.')
   const starters = assertThreeStarters(db, career.id)
-  if (outcome.status === 'result' && !canFileRocketLeagueResult(gate)) {
-    throw new Error('A Rocket League result was not filed. The fixture stays scheduled until a Windows live handshake.')
+  if (outcome.status === 'result') {
+    const expected = new Set(starters.map((person) => person.displayName))
+    const received = new Set(outcome.players.map((player) => player.name))
+    if (expected.size !== received.size || [...expected].some((name) => !received.has(name))) {
+      throw new Error('The result names a player who is not in the saved lineup. Nothing was written.')
+    }
+    if (!careerDllInstalled()) {
+      throw new Error('A Rocket League result was not filed. The DLL is not installed in this process, so the fixture stays scheduled.')
+    }
   }
   db.exec('BEGIN')
   try {
