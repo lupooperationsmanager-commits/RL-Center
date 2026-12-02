@@ -48,6 +48,11 @@ const api = {
   assignEditorPlayer: (playerId: string, clubId: string | null) => ipcRenderer.invoke('editor:assign', playerId, clubId),
   setEditorPortrait: (playerId: string, encoded: string) => ipcRenderer.invoke('editor:portrait', playerId, encoded),
   startEditorCareer: (clubId: string) => ipcRenderer.invoke('editor:start', clubId),
+  searchMarket: (careerId: string, filter: unknown) => ipcRenderer.invoke('market:search', careerId, filter),
+  signTransfer: (careerId: string, editorPlayerId: string, terms: unknown) => ipcRenderer.invoke('market:sign', careerId, editorPlayerId, terms),
+  setTactic: (careerId: string, tactic: string) => ipcRenderer.invoke('career:tactic', careerId, tactic),
+  setDevelopmentSpeed: (careerId: string, speed: string) => ipcRenderer.invoke('career:development', careerId, speed),
+  runTraining: (careerId: string) => ipcRenderer.invoke('career:training', careerId),
 }
 
 contextBridge.exposeInMainWorld('rlCenter', api)

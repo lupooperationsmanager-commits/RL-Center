@@ -36,6 +36,11 @@ import {
   listFixtures,
   listNotifications,
   listPeople,
+  runTraining,
+  searchMarket,
+  setDevelopmentSpeed,
+  setTactic,
+  signTransfer,
   openDatabase,
   renameCareer,
   replaceEditorClub,
@@ -235,6 +240,22 @@ async function captureScreens(win: BrowserWindow, directory: string): Promise<vo
     await waitForText('created in the Career Editor')
     await settle()
     await shot('13-player-progress.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openTransferDemo()`)
+    await waitForText('Squad list')
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="open-scouting"]')?.click()`)
+    await waitForText('Sable')
+    await waitForText('Free agent')
+    await settle()
+    await shot('14-market.png')
+    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="send-offer"]')?.click()`)
+    await waitForText('in the lineup')
+    await settle()
+    await shot('15-lineup.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.openApp('bank')`)
+    await waitForText('Sable')
+    await waitForText('Completed')
+    await settle()
+    await shot('16-transfer-bank.png')
     app.exit(0)
   } catch (error) {
     console.error(error)
@@ -338,6 +359,14 @@ app.whenReady().then(() => {
     writeFileSync(path.join(userData, relative), bytes)
     return editorPlayerView(setEditorPortrait(db, String(playerId), relative.split(path.sep).join('/')))
   })
+  ipcMain.handle('market:search', (_event, careerId: string, filter: unknown) => searchMarket(db, String(careerId), (filter ?? {}) as Parameters<typeof searchMarket>[2]))
+  ipcMain.handle('market:sign', (_event, careerId: string, editorPlayerId: string, terms: unknown) => {
+    if (!terms || typeof terms !== 'object') throw new Error('Contract terms are missing.')
+    return signTransfer(db, String(careerId), String(editorPlayerId), terms as ContractTerms)
+  })
+  ipcMain.handle('career:tactic', (_event, careerId: string, tactic: string) => setTactic(db, String(careerId), String(tactic)))
+  ipcMain.handle('career:development', (_event, careerId: string, speed: string) => setDevelopmentSpeed(db, String(careerId), String(speed)))
+  ipcMain.handle('career:training', (_event, careerId: string) => runTraining(db, String(careerId)))
   ipcMain.handle('editor:start', (_event, clubId: string) => {
     const club = listEditorClubs(db).find((item) => item.id === String(clubId) && item.status === 'active')
     if (!club) throw new Error('Choose an active club.')

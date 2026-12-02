@@ -14,7 +14,9 @@ import {
   canEditLineup,
   canEditPersonRating,
   canOfferContract,
+  canSetTactic,
   canSpendClubMoney,
+  developmentSteps,
   estimateOvr,
   expectedMonthlyCents,
   hashName,
@@ -29,6 +31,7 @@ import {
   type CareerRole,
   type CreateCareerInput,
   type Difficulty,
+  type DevelopmentSpeed,
   type PlayStyle,
   type SeriesLength,
 } from '@rl-center/domain'
@@ -68,6 +71,8 @@ export type CareerRecord = {
   currentDay: string
   transferBudgetCents: number
   wageBudgetWeeklyCents: number
+  developmentSpeed: DevelopmentSpeed
+  tactic: string
   createdAt: string
   updatedAt: string
 }
@@ -111,6 +116,8 @@ type CareerRow = {
   current_day: string
   transfer_budget_cents: number
   wage_budget_weekly_cents: number
+  development_speed: DevelopmentSpeed | null
+  tactic: string | null
   created_at: string
   updated_at: string
 }
@@ -365,9 +372,16 @@ function migrate(db: DatabaseSync): void {
   if (!version5) {
     db.prepare('INSERT INTO schema_migrations (version) VALUES (5)').run()
   }
+  const version6 = db.prepare('SELECT version FROM schema_migrations WHERE version = 6').get()
+  if (!version6) {
+    db.prepare('INSERT INTO schema_migrations (version) VALUES (6)').run()
+  }
   ensureColumn(db, 'accounts', 'person_id', 'ALTER TABLE accounts ADD COLUMN person_id TEXT')
   ensureColumn(db, 'people', 'shots', 'ALTER TABLE people ADD COLUMN shots INTEGER NOT NULL DEFAULT 0')
   ensureColumn(db, 'people', 'editor_player_id', 'ALTER TABLE people ADD COLUMN editor_player_id TEXT')
+  ensureColumn(db, 'people', 'development_points', 'ALTER TABLE people ADD COLUMN development_points INTEGER NOT NULL DEFAULT 0')
+  ensureColumn(db, 'careers', 'development_speed', `ALTER TABLE careers ADD COLUMN development_speed TEXT NOT NULL DEFAULT 'normal'`)
+  ensureColumn(db, 'careers', 'tactic', `ALTER TABLE careers ADD COLUMN tactic TEXT NOT NULL DEFAULT 'balanced'`)
   ensureColumn(db, 'fixtures', 'home_team_id', 'ALTER TABLE fixtures ADD COLUMN home_team_id TEXT')
   ensureColumn(db, 'fixtures', 'home_team_name', 'ALTER TABLE fixtures ADD COLUMN home_team_name TEXT')
   ensureColumn(db, 'fixtures', 'round', `ALTER TABLE fixtures ADD COLUMN round TEXT NOT NULL DEFAULT 'group'`)
@@ -402,6 +416,8 @@ function mapCareer(row: CareerRow): CareerRecord {
     currentDay: row.current_day,
     transferBudgetCents: row.transfer_budget_cents,
     wageBudgetWeeklyCents: row.wage_budget_weekly_cents,
+    developmentSpeed: row.development_speed ?? 'normal',
+    tactic: row.tactic ?? 'balanced',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -648,6 +664,7 @@ export type PersonRecord = {
   assists: number
   saves: number
   shots: number
+  developmentPoints: number
   attributes: Record<AttributeKey, number>
 }
 
@@ -692,6 +709,7 @@ type PersonRow = {
   assists: number
   saves: number
   shots: number
+  development_points: number
   editor_player_id: string | null
 }
 
@@ -734,6 +752,7 @@ function mapPerson(db: DatabaseSync, row: PersonRow): PersonRecord {
     assists: row.assists,
     saves: row.saves,
     shots: row.shots ?? 0,
+    developmentPoints: row.development_points ?? 0,
     attributes: readAttributes(db, row.id),
   }
 }
@@ -982,6 +1001,7 @@ export function simulateNextFixture(db: DatabaseSync, careerId: string): Fixture
   const scheduled = listFixtures(db, careerId).filter((item) => item.status === 'scheduled')
   const fixture = scheduled.find((item) => userPlays(item, career)) ?? scheduled[0]
   if (!fixture) throw new Error('No scheduled match is saved.')
+  if (userPlays(fixture, career)) assertThreeStarters(db, careerId)
   for (const earlier of scheduled) {
     if (earlier.id === fixture.id) break
     if (!userPlays(earlier, career)) resolveNeutral(db, career, earlier)
@@ -1076,13 +1096,74 @@ function resolveNeutral(db: DatabaseSync, career: CareerRecord, fixture: Fixture
   )
 }
 
+function assertThreeStarters(db: DatabaseSync, careerId: string): PersonRecord[] {
+  const people = listPeople(db, careerId).filter((person) => person.kind !== 'staff')
+  const starters = [0, 1, 2].map((slot) => people.find((person) => person.starterSlot === slot))
+  if (starters.some((person) => !person)) {
+    throw new Error('A 3v3 match needs three starters. Assign a full lineup before simulating. No players were invented.')
+  }
+  return starters as PersonRecord[]
+}
+
+function addDevelopment(db: DatabaseSync, careerId: string, person: PersonRecord, gained: number): void {
+  const career = getCareer(db, careerId)
+  const steps = developmentSteps(career?.developmentSpeed ?? 'normal')
+  let points = person.developmentPoints + gained
+  let ovr = person.ovr
+  let attributes = person.attributes
+  while (points >= steps && ovr < person.potential && ovr < 100) {
+    points -= steps
+    ovr += 1
+    attributes = shiftAttributes(attributes, 1)
+  }
+  if (ovr !== person.ovr) writeAttributes(db, person.id, attributes)
+  db.prepare('UPDATE people SET ovr = ?, development_points = ? WHERE id = ?').run(ovr, points, person.id)
+}
+
 export function developStarters(db: DatabaseSync, careerId: string): void {
   const starters = listPeople(db, careerId).filter((person) => person.starterSlot !== null && person.kind !== 'staff')
-  for (const person of starters) {
-    if (person.ovr >= person.potential || person.ovr >= 100) continue
-    db.prepare('UPDATE people SET ovr = ovr + 1 WHERE id = ?').run(person.id)
-    writeAttributes(db, person.id, shiftAttributes(person.attributes, 1))
+  for (const person of starters) addDevelopment(db, careerId, person, 1)
+}
+
+export function setDevelopmentSpeed(db: DatabaseSync, careerId: string, speed: string): CareerRecord {
+  if (speed !== 'slow' && speed !== 'normal' && speed !== 'fast') throw new Error('Choose slow, normal, or fast development.')
+  const result = db.prepare('UPDATE careers SET development_speed = ? WHERE id = ?').run(speed, careerId)
+  if (Number(result.changes) !== 1) throw new Error('Career was not found.')
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  return career
+}
+
+export function setTactic(db: DatabaseSync, careerId: string, tactic: string): CareerRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canSetTactic(career.role)) throw new Error('This role can play or manage and cannot set the team tactic.')
+  if (!['aggressive', 'defensive', 'possession', 'mechanical', 'balanced'].includes(tactic)) {
+    throw new Error('Choose an aggressive, defensive, possession, mechanical, or balanced tactic.')
   }
+  db.prepare('UPDATE careers SET tactic = ? WHERE id = ?').run(tactic, careerId)
+  const updated = getCareer(db, careerId)
+  if (!updated) throw new Error('Career was not found.')
+  return updated
+}
+
+export function runTraining(db: DatabaseSync, careerId: string): CareerRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canSetTactic(career.role)) throw new Error('This role cannot run team training.')
+  const kind = `training:${career.currentDay}`
+  const already = db.prepare('SELECT id FROM notifications WHERE career_id = ? AND kind = ?').get(careerId, kind)
+  if (already) throw new Error('Training already ran today. Development was not applied again.')
+  const starters = assertThreeStarters(db, careerId)
+  for (const person of starters) addDevelopment(db, careerId, person, 1)
+  db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+    randomUUID(),
+    careerId,
+    `Training used the ${career.tactic} tactic. Starters gained development progress. This was not a live Rocket League session.`,
+    career.currentDay,
+    kind,
+  )
+  return career
 }
 
 export type ContractTerms = {
@@ -2646,6 +2727,126 @@ export function assignEditorPlayer(db: DatabaseSync, playerId: string, clubId: s
   const updated = listEditorPlayers(db).find((item) => item.id === playerId)
   if (!updated) throw new Error('The roster move was not saved.')
   return updated
+}
+
+export type MarketPlayer = EditorPlayer & {
+  clubName: string | null
+  minimumFeeCents: number
+  askCents: number
+}
+
+export function searchMarket(
+  db: DatabaseSync,
+  careerId: string,
+  filter: { query?: string; playstyle?: string; country?: string; minOvr?: number; maxOvr?: number } = {},
+): MarketPlayer[] {
+  if (!getCareer(db, careerId)) throw new Error('Career was not found.')
+  const taken = new Set(
+    (db.prepare('SELECT editor_player_id FROM people WHERE career_id = ? AND editor_player_id IS NOT NULL').all(careerId) as Array<{
+      editor_player_id: string
+    }>).map((row) => row.editor_player_id),
+  )
+  const clubs = listEditorClubs(db)
+  const needle = filter.query?.trim().toLowerCase() ?? ''
+  return listEditorPlayers(db)
+    .filter((player) => {
+      if (player.signedCareerId || taken.has(player.id) || player.availability === 'retired') return false
+      if (needle && !player.displayName.toLowerCase().includes(needle) && !(player.country ?? '').toLowerCase().includes(needle)) return false
+      if (filter.playstyle && player.playstyle !== filter.playstyle) return false
+      if (filter.country && (player.country ?? '').toLowerCase() !== filter.country.trim().toLowerCase()) return false
+      if (filter.minOvr !== undefined && player.ovr < filter.minOvr) return false
+      if (filter.maxOvr !== undefined && player.ovr > filter.maxOvr) return false
+      return true
+    })
+    .map((player) => ({
+      ...player,
+      clubName: clubs.find((club) => club.id === player.clubId)?.name ?? null,
+      minimumFeeCents: player.clubId ? player.ovr * 20_000 : 0,
+      askCents: expectedMonthlyCents(player.ovr, player.potential),
+    }))
+}
+
+export function signTransfer(
+  db: DatabaseSync,
+  careerId: string,
+  editorPlayerId: string,
+  terms: ContractTerms,
+): { status: 'rejected' | 'counter' | 'signed'; note: string; personId: string | null } {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  if (!canOfferContract(career.role)) throw new Error('This role cannot sign club contracts or spend club cash.')
+  const player = listEditorPlayers(db).find((item) => item.id === editorPlayerId)
+  if (!player) throw new Error('Player was not found.')
+  if (player.availability === 'retired') throw new Error('Mark a retired player as returning before a club can sign them.')
+  if (player.signedCareerId) throw new Error('This player already has an active club registration.')
+  const duplicate = db.prepare('SELECT id FROM people WHERE career_id = ? AND editor_player_id = ?').get(careerId, player.id)
+  if (duplicate) throw new Error('This player is already on the roster.')
+  validateTerms(terms)
+  const minimumFee = player.clubId ? player.ovr * 20_000 : 0
+  if (terms.transferFeeCents < minimumFee) {
+    return {
+      status: 'counter',
+      note: `The selling club wants ${minimumFee} cents. The player stayed put and no money moved.`,
+      personId: null,
+    }
+  }
+  const ask = expectedMonthlyCents(player.ovr, player.potential)
+  const decision = judgeOffer(ask, terms.monthlySalaryCents)
+  if (decision === 'reject') {
+    return { status: 'rejected', note: `${player.displayName} rejected the offer. No money moved.`, personId: null }
+  }
+  if (decision === 'counter') {
+    return {
+      status: 'counter',
+      note: `${player.displayName} countered at ${ask} cents per month. Nothing is paid until that salary is offered.`,
+      personId: null,
+    }
+  }
+  assertWageRoom(db, career, terms.monthlySalaryCents)
+  assertStartCash(db, career.id, immediateDue(terms))
+  db.exec('BEGIN')
+  try {
+    const personId = insertPerson(db, careerId, {
+      kind: 'imported',
+      displayName: player.displayName,
+      country: player.country,
+      starterSlot: null,
+      ovr: player.ovr,
+      potential: player.potential,
+      playstyle: player.playstyle,
+      ratingProvenance: 'user_selected',
+    })
+    writeAttributes(db, personId, player.attributes)
+    if (player.portraitPath) {
+      db.prepare(`UPDATE people SET portrait_path = ?, portrait_status = 'user_upload' WHERE id = ?`).run(player.portraitPath, personId)
+    }
+    db.prepare('UPDATE people SET editor_player_id = ? WHERE id = ?').run(player.id, personId)
+    const homeClub = career.teamId.startsWith('editor:') ? career.teamId.slice('editor:'.length) : null
+    db.prepare(`UPDATE editor_players SET signed_career_id = ?, club_id = ?, availability = 'active' WHERE id = ?`).run(
+      careerId,
+      homeClub,
+      player.id,
+    )
+    const contractId = insertContractRow(db, career, personId, terms, 'offered', 'offered', null)
+    activateContract(db, career, contractId, terms.monthlySalaryCents, terms)
+    settleDueUnlocked(db, careerId)
+    const openSlot = [0, 1, 2].find((slot) => !listPeople(db, careerId).some((person) => person.starterSlot === slot))
+    const slot = openSlot ?? 2
+    db.prepare('UPDATE people SET starter_slot = NULL WHERE career_id = ? AND starter_slot = ?').run(careerId, slot)
+    db.prepare('UPDATE people SET starter_slot = ? WHERE id = ?').run(slot, personId)
+    db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+      randomUUID(),
+      careerId,
+      `Simulated transfer: ${player.displayName} joined ${career.teamName}. The fee and the payments due today were posted once. This is not a real-world announcement.`,
+      career.currentDay,
+      'in_universe_generated',
+    )
+    db.exec('COMMIT')
+    return { status: 'signed', note: `${player.displayName} is in the lineup. The due payments were posted once.`, personId }
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 export function setEditorPortrait(db: DatabaseSync, playerId: string, relativePath: string): EditorPlayer {

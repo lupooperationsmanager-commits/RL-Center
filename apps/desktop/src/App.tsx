@@ -159,6 +159,24 @@ export function App() {
           playstyle: 'striker',
           availability: 'active',
         })
+        await api().createEditorPlayer({
+          clubId: club.id,
+          displayName: 'Puck',
+          country: 'France',
+          ovr: 76,
+          potential: 84,
+          playstyle: 'support',
+          availability: 'active',
+        })
+        await api().createEditorPlayer({
+          clubId: club.id,
+          displayName: 'Reed',
+          country: 'France',
+          ovr: 74,
+          potential: 82,
+          playstyle: 'defensive_anchor',
+          availability: 'active',
+        })
         await api().setEditorPortrait(player.id, canvas.toDataURL('image/png'))
         setScreen({ id: 'editor', focusClubId: club.id })
       },
@@ -173,6 +191,30 @@ export function App() {
           await api().simulateFixture(career.id)
         }
         await api().rolloverSeason(career.id)
+        await refresh()
+        setScreen({ id: 'desktop', careerId: career.id, app: 'squad' })
+      },
+      async openTransferDemo() {
+        const career = await api().createCareer({
+          name: 'Transfer save',
+          role: 'general_manager',
+          characterName: 'Lupo',
+          country: 'France',
+          sheet: '2027 RLCS Kickoff',
+          teamId: 'rlcs:gentle-mates',
+          seriesLength: 'shortened',
+          difficulty: 'professional',
+          startingRating: null,
+        })
+        await api().createEditorPlayer({
+          clubId: null,
+          displayName: 'Sable',
+          country: 'France',
+          ovr: 80,
+          potential: 88,
+          playstyle: 'playmaker',
+          availability: 'free_agent',
+        })
         await refresh()
         setScreen({ id: 'desktop', careerId: career.id, app: 'squad' })
       },

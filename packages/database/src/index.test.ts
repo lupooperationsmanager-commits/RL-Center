@@ -15,6 +15,11 @@ import {
   createEditorPlayer,
   deleteCareer,
   developStarters,
+  runTraining,
+  searchMarket,
+  setDevelopmentSpeed,
+  setTactic,
+  signTransfer,
   ensureSquad,
   getCareer,
   getSetting,
@@ -424,7 +429,13 @@ describe('careers and ledger', () => {
     const lowered = setPersonOvr(db, career.id, starter.id, 60)
     expect(lowered.potential).toBeGreaterThan(60)
     developStarters(db, career.id)
+    expect(listPeople(db, career.id).find((person) => person.id === starter.id)?.ovr).toBe(60)
+    for (let step = 0; step < 3; step += 1) developStarters(db, career.id)
     expect(listPeople(db, career.id).find((person) => person.id === starter.id)?.ovr).toBe(61)
+    setDevelopmentSpeed(db, career.id, 'fast')
+    developStarters(db, career.id)
+    developStarters(db, career.id)
+    expect(listPeople(db, career.id).find((person) => person.id === starter.id)?.ovr).toBe(62)
   })
 
   it('keeps a new club beside the old one and carries a custom player into a career', () => {
@@ -473,6 +484,24 @@ describe('careers and ledger', () => {
       availability: 'returning',
     })
     assignEditorPlayer(db, player.id, second.id)
+    createEditorPlayer(db, {
+      clubId: second.id,
+      displayName: 'Puck',
+      country: 'France',
+      ovr: 76,
+      potential: 84,
+      playstyle: 'support',
+      availability: 'active',
+    })
+    createEditorPlayer(db, {
+      clubId: second.id,
+      displayName: 'Reed',
+      country: 'France',
+      ovr: 74,
+      potential: 82,
+      playstyle: 'defensive_anchor',
+      availability: 'active',
+    })
     const source = {
       name: 'Gentle Mates',
       abbreviation: 'GM',
@@ -531,6 +560,119 @@ describe('careers and ledger', () => {
     expect(starters.reduce((sum, person) => sum + person.goals, 0)).toBe(played.yourScore)
     expect(starters.every((person) => person.shots >= person.goals && person.games === 1)).toBe(true)
     expect(ledgerBalances(db).debitCents).toBe(ledgerBalances(db).creditCents)
+  })
+
+  it('refuses a match until three starters are assigned', () => {
+    const db = tempDb()
+    const club = createEditorClub(db, {
+      name: 'Short Side',
+      abbreviation: 'SS',
+      region: 'EU',
+      league: 'RLCS',
+      sheet: '2027 RLCS Kickoff',
+      cashCents: 250_000_000,
+      worthCents: 250_000_000,
+    })
+    createEditorPlayer(db, {
+      clubId: club.id,
+      displayName: 'Solo',
+      country: 'France',
+      ovr: 80,
+      potential: 90,
+      playstyle: 'balanced',
+      availability: 'active',
+    })
+    const career = createCareerFromEditor(
+      db,
+      {
+        name: 'Short save',
+        role: 'general_manager',
+        characterName: 'Lupo',
+        country: 'France',
+        sheet: '2027 RLCS Kickoff',
+        teamId: `editor:${club.id}`,
+        seriesLength: 'shortened',
+        difficulty: 'professional',
+        startingRating: null,
+      },
+      club.id,
+      '2026-12-01T00:00:00.000Z',
+      [{ team: 'Team Vitality', teamId: 'rlcs:team-vitality' }],
+    )
+    expect(() => simulateNextFixture(db, career.id)).toThrow(/three starters/)
+    expect(listFixtures(db, career.id).every((fixture) => fixture.status === 'scheduled')).toBe(true)
+  })
+
+  it('signs a free agent onto the lineup and posts the due money once', () => {
+    const file = tempFile()
+    const db = openDatabase(file)
+    const career = createCareer(db, { ...input, role: 'general_manager', startingRating: null }, team)
+    const coachCareer = createCareer(
+      db,
+      { ...input, name: 'Coach save', role: 'head_coach', characterName: 'Ada', startingRating: null },
+      team,
+    )
+    expect(setTactic(db, coachCareer.id, 'defensive').tactic).toBe('defensive')
+    runTraining(db, coachCareer.id)
+    expect(listPeople(db, coachCareer.id).filter((person) => person.starterSlot !== null).every((person) => person.developmentPoints === 1)).toBe(true)
+    expect(() => runTraining(db, coachCareer.id)).toThrow(/already ran/)
+    expect(() => signTransfer(db, coachCareer.id, 'missing', {
+      months: 6,
+      monthlySalaryCents: 1_000_000,
+      signingBonusCents: 0,
+      transferFeeCents: 0,
+      performanceBonusCents: 0,
+      championshipBonusCents: 0,
+    })).toThrow(/cannot sign/)
+    const sable = createEditorPlayer(db, {
+      clubId: null,
+      displayName: 'Sable',
+      country: 'France',
+      ovr: 80,
+      potential: 88,
+      playstyle: 'playmaker',
+      availability: 'free_agent',
+    })
+    const found = searchMarket(db, career.id, { query: 'sab', minOvr: 80, playstyle: 'playmaker' })
+    expect(found.map((player) => player.displayName)).toEqual(['Sable'])
+    const before = accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents
+    const rejected = signTransfer(db, career.id, sable.id, {
+      months: 6,
+      monthlySalaryCents: 100,
+      signingBonusCents: 0,
+      transferFeeCents: 0,
+      performanceBonusCents: 0,
+      championshipBonusCents: 0,
+    })
+    expect(rejected.status).toBe('rejected')
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe(before)
+    const ask = expectedMonthlyCents(80, 88)
+    const signed = signTransfer(db, career.id, sable.id, {
+      months: 6,
+      monthlySalaryCents: ask,
+      signingBonusCents: 2_500_000,
+      transferFeeCents: 0,
+      performanceBonusCents: 0,
+      championshipBonusCents: 0,
+    })
+    expect(signed.status).toBe('signed')
+    const person = listPeople(db, career.id).find((item) => item.displayName === 'Sable')
+    expect(person?.starterSlot).not.toBeNull()
+    expect(accountBalances(db, career.id).find((row) => row.personId === person?.id)?.balanceCents).toBe(ask + 2_500_000)
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe((before ?? 0) - ask - 2_500_000)
+    expect(() =>
+      signTransfer(db, career.id, sable.id, {
+        months: 6,
+        monthlySalaryCents: ask,
+        signingBonusCents: 0,
+        transferFeeCents: 0,
+        performanceBonusCents: 0,
+        championshipBonusCents: 0,
+      }),
+    ).toThrow(/active club/)
+    expect(ledgerBalances(db).debitCents).toBe(ledgerBalances(db).creditCents)
+    const again = openDatabase(file)
+    expect(listPeople(again, career.id).some((item) => item.displayName === 'Sable')).toBe(true)
   })
 
   it('stores the launcher setting', () => {

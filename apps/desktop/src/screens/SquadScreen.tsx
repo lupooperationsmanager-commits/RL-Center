@@ -4,9 +4,13 @@ import {
   ATTRIBUTE_LABEL,
   PLAYSTYLE_LABEL,
   RATING_PROVENANCE_LABEL,
+  DEVELOPMENT_SPEEDS,
+  TACTIC_LABEL,
+  TACTICS,
   canEditLineup,
   canEditPersonRating,
   canOfferContract,
+  canSetTactic,
   canUploadPortrait,
   formatMoney,
   isPlayerRole,
@@ -15,7 +19,7 @@ import {
   type AttributeKey,
   type PlayStyle,
 } from '@rl-center/domain'
-import type { Career, ContractRecord, ContractTerms, Fixture, Person } from '../api'
+import type { Career, ContractRecord, ContractTerms, Fixture, MarketPlayer, Person } from '../api'
 import { api } from '../api'
 import { crlMarkUrl, rlcsMarkUrl } from '../branding'
 
@@ -37,6 +41,91 @@ export function Portrait({ name, src, size }: { name: string; src: string | null
     <span className="portrait" style={{ width: size, height: size }} data-portrait={src ? 'photo' : 'fallback'}>
       {src ? <img src={src} alt="" /> : <span aria-hidden="true">{initials}</span>}
     </span>
+  )
+}
+
+function MarketPanel({ career, onChanged }: { career: Career; onChanged: () => void }) {
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<MarketPlayer[]>([])
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const selected = results.find((player) => player.id === selectedId) ?? results[0] ?? null
+  const allowed = canOfferContract(career.role)
+
+  async function search(needle = query) {
+    const found = await api().searchMarket(career.id, { query: needle })
+    setResults(found)
+    setSelectedId((current) => found.find((player) => player.id === current)?.id ?? found[0]?.id ?? null)
+  }
+
+  useEffect(() => {
+    void search('').catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The market could not be opened.'))
+  }, [career.id])
+
+  return (
+    <div>
+      <div className="filter-row">
+        <input className="search" value={query} aria-label="Search the transfer market" placeholder="Search name or nationality" onChange={(event) => setQuery(event.target.value)} />
+        <button type="button" onClick={() => void search().catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The search failed.'))}>
+          Search
+        </button>
+      </div>
+      {results.length === 0 ? <p>No available player matches. Retired players and players already registered stay out of this list.</p> : null}
+      {results.map((player) => (
+        <button key={player.id} type="button" className="option" data-testid={`market-${player.displayName.toLowerCase()}`} aria-pressed={player.id === selected?.id} onClick={() => setSelectedId(player.id)}>
+          {player.displayName}
+          <small>
+            OVR {player.ovr} · Potential {player.potential} · {player.clubName ?? 'Free agent'} · Ask {formatMoney(player.askCents)}
+          </small>
+        </button>
+      ))}
+      {selected ? (
+        <article>
+          <h3>{selected.displayName}</h3>
+          <p>
+            {selected.country ?? 'Nationality not recorded'} · {PLAYSTYLE_LABEL[selected.playstyle as PlayStyle] ?? selected.playstyle}
+          </p>
+          <p>
+            Rating {selected.ovr} · Potential {selected.potential}
+          </p>
+          <p className="money-note">
+            {selected.clubName ? `Registered to ${selected.clubName}. Minimum fee ${formatMoney(selected.minimumFeeCents)}.` : 'Free agent. No transfer fee is required.'} An RL center rating, not an official Rocket League rating.
+          </p>
+          {allowed ? (
+            <button
+              type="button"
+              className="primary"
+              data-testid="send-offer"
+              onClick={() => {
+                setError(null)
+                void api()
+                  .signTransfer(career.id, selected.id, {
+                    months: 6,
+                    monthlySalaryCents: selected.askCents,
+                    signingBonusCents: 2_500_000,
+                    transferFeeCents: selected.minimumFeeCents,
+                    performanceBonusCents: 0,
+                    championshipBonusCents: 0,
+                  })
+                  .then((result) => {
+                    setNote(result.note)
+                    onChanged()
+                    return search()
+                  })
+                  .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The offer was not saved.'))
+              }}
+            >
+              Send offer at {formatMoney(selected.askCents)}
+            </button>
+          ) : (
+            <p className="money-note">This role can scout and cannot sign a player or spend club cash.</p>
+          )}
+        </article>
+      ) : null}
+      {note ? <p className="banner">{note}</p> : null}
+      {error ? <p className="error">{error}</p> : null}
+    </div>
   )
 }
 
@@ -70,6 +159,9 @@ export function SquadApp({
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<SortKey>('ovr')
   const [error, setError] = useState<string | null>(null)
+  const [scouting, setScouting] = useState(false)
+  const [tactic, setTactic] = useState(career.tactic ?? 'balanced')
+  const [speed, setSpeed] = useState(career.developmentSpeed ?? 'normal')
   const starters = [0, 1, 2].map((slot) => people.find((person) => person.starterSlot === slot) ?? null)
   const chemistry = teamChemistry(starters.flatMap((person) => (person ? [styleOf(person)] : [])))
   const bench = people.filter((person) => person.starterSlot === null)
@@ -103,9 +195,55 @@ export function SquadApp({
           <div>
             <h2>Starting three</h2>
             <p>Team chemistry {chemistry ?? '—'} · {canEdit ? 'Lineup edits are saved for this role.' : 'This role can view the lineup.'}</p>
+            <p className="money-note">A simulated 3v3 match stays blocked until three starters are assigned. The game does not invent players.</p>
           </div>
           <img className="mark" src={mark} alt="" />
         </div>
+        {canSetTactic(career.role) ? (
+          <div className="slot-row">
+            <label>
+              Tactic
+              <select
+                aria-label="Tactic"
+                value={tactic}
+                onChange={(event) => {
+                  const next = event.target.value
+                  setTactic(next)
+                  void api().setTactic(career.id, next).then(() => onChanged()).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The tactic was not saved.'))
+                }}
+              >
+                {TACTICS.map((item) => (
+                  <option key={item} value={item}>
+                    {TACTIC_LABEL[item]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Development
+              <select
+                aria-label="Development speed"
+                value={speed}
+                onChange={(event) => {
+                  const next = event.target.value
+                  setSpeed(next)
+                  void api().setDevelopmentSpeed(career.id, next).then(() => onChanged()).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Development speed was not saved.'))
+                }}
+              >
+                {DEVELOPMENT_SPEEDS.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="button" onClick={() => void api().runTraining(career.id).then(() => onChanged()).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Training did not run.'))}>
+              Run training
+            </button>
+          </div>
+        ) : (
+          <p className="money-note">This role cannot set tactics or spend club cash.</p>
+        )}
         <div className="arena" aria-label="3v3 tactical board">
           <svg className="arena-lines" viewBox="0 0 640 420" aria-hidden="true">
             <rect x="24" y="18" width="592" height="384" rx="18" />
@@ -168,7 +306,17 @@ export function SquadApp({
         )}
       </section>
       <section className="panel">
-        <h2>Squad list</h2>
+        <div className="squad-head">
+          <h2>{scouting ? 'Scouting' : 'Squad list'}</h2>
+          <button type="button" data-testid="open-scouting" onClick={() => setScouting((open) => !open)}>
+            {scouting ? 'Squad list' : 'Open scouting'}
+          </button>
+        </div>
+        {scouting ? (
+          <MarketPanel career={career} onChanged={onChanged} />
+        ) : (
+          <>
+        <h2 className="sr-only">Squad list</h2>
         <div className="filter-row">
           <input className="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search this saved roster" aria-label="Search this saved roster" />
           <select aria-label="Sort squad" value={sort} onChange={(event) => setSort(event.target.value as SortKey)}>
@@ -193,6 +341,8 @@ export function SquadApp({
           </button>
         ))}
         <p className="money-note">{RATING_PROVENANCE_LABEL}. Your created player is stored as a separate person and does not replace an imported name.</p>
+          </>
+        )}
       </section>
     </div>
   )
