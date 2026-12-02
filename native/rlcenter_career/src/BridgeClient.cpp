@@ -1,18 +1,26 @@
 #include "BridgeClient.h"
 
 #ifndef _WIN32
-bool BridgeClient::sendHello(const std::string&) {
+bool BridgeClient::start(const std::string&) {
   error_ = "The bridge client is Windows-only and was not executed.";
   return false;
 }
+void BridgeClient::stop() {}
 bool BridgeClient::sendMatchStart(const std::string&, const std::string&) { return false; }
 bool BridgeClient::sendMatchResult(const std::string&, const std::string&, int, int, const std::vector<PlayerLine>&) { return false; }
 bool BridgeClient::sendMatchCancel(const std::string&, const std::string&, const std::string&) { return false; }
-bool BridgeClient::sendLine(const std::string&) { return false; }
+bool BridgeClient::queueLine(const std::string&) { return false; }
 #else
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -28,65 +36,102 @@ std::string escape(const std::string& value) {
   return out;
 }
 
-}  // namespace
+std::mutex g_mutex;
+std::condition_variable g_ready;
+std::vector<std::string> g_queue;
+std::thread g_worker;
+std::atomic<bool> g_running{false};
+SOCKET g_socket = INVALID_SOCKET;
 
-bool BridgeClient::sendLine(const std::string& line) {
+void threadMain(std::string connectionToken) {
   WSADATA data;
-  if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
-    error_ = "Winsock did not start.";
-    return false;
-  }
-  const SOCKET socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (socket == INVALID_SOCKET) {
-    error_ = "The local socket was not created.";
+  if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return;
+  g_socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (g_socket == INVALID_SOCKET) {
     WSACleanup();
-    return false;
+    return;
   }
-  DWORD timeout = 500;
-  setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-  setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+  DWORD timeout = 400;
+  setsockopt(g_socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
   sockaddr_in address{};
   address.sin_family = AF_INET;
   address.sin_port = htons(27401);
   inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
-  if (connect(socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
-    error_ = "127.0.0.1:27401 did not accept the plugin.";
-    closesocket(socket);
+  if (connect(g_socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+    closesocket(g_socket);
+    g_socket = INVALID_SOCKET;
     WSACleanup();
-    return false;
+    return;
   }
-  const std::string payload = line + "\n";
-  const int sent = ::send(socket, payload.data(), static_cast<int>(payload.size()), 0);
-  closesocket(socket);
+  const std::string hello = "{\"type\":\"hello\",\"protocolVersion\":1,\"token\":\"" + escape(connectionToken) + "\"}\n";
+  ::send(g_socket, hello.data(), static_cast<int>(hello.size()), 0);
+  char buffer[1024];
+  while (g_running.load()) {
+    std::vector<std::string> pending;
+    {
+      std::unique_lock<std::mutex> lock(g_mutex);
+      g_ready.wait_for(lock, std::chrono::milliseconds(200), [] { return !g_queue.empty() || !g_running.load(); });
+      pending.swap(g_queue);
+    }
+    for (const std::string& line : pending) {
+      const std::string payload = line + "\n";
+      ::send(g_socket, payload.data(), static_cast<int>(payload.size()), 0);
+    }
+    if (g_socket != INVALID_SOCKET) {
+      ::recv(g_socket, buffer, sizeof(buffer), 0);
+    }
+  }
+  if (g_socket != INVALID_SOCKET) {
+    closesocket(g_socket);
+    g_socket = INVALID_SOCKET;
+  }
   WSACleanup();
-  if (sent != static_cast<int>(payload.size())) {
-    error_ = "The bridge did not receive the full message.";
-    return false;
-  }
+}
+
+}  // namespace
+
+bool BridgeClient::start(const std::string& connectionToken) {
+  if (started_) return true;
+  g_running.store(true);
+  g_worker = std::thread(threadMain, connectionToken);
+  started_ = true;
   error_.clear();
   return true;
 }
 
-bool BridgeClient::sendHello(const std::string& token) {
-  if (helloSent_) return true;
-  const bool ok = sendLine("{\"type\":\"hello\",\"protocolVersion\":1,\"token\":\"" + escape(token) + "\"}");
-  if (ok) helloSent_ = true;
-  return ok;
+void BridgeClient::stop() {
+  g_running.store(false);
+  g_ready.notify_all();
+  if (g_worker.joinable()) g_worker.join();
+  started_ = false;
 }
 
-bool BridgeClient::sendMatchStart(const std::string& token, const std::string& fixtureId) {
-  if (!sendHello(token)) return false;
+bool BridgeClient::queueLine(const std::string& line) {
+  if (!started_) {
+    error_ = "The plugin has not connected.";
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_queue.push_back(line);
+  }
+  g_ready.notify_all();
+  error_.clear();
+  return true;
+}
+
+bool BridgeClient::sendMatchStart(const std::string& sessionToken, const std::string& fixtureId) {
   ++sequence_;
-  return sendLine("{\"type\":\"match-start\",\"eventId\":\"" + escape(fixtureId) + ":start\",\"sequence\":" + std::to_string(sequence_) +
-                   ",\"fixtureId\":\"" + escape(fixtureId) + "\"}");
+  return queueLine("{\"type\":\"match-start\",\"eventId\":\"" + escape(fixtureId) + ":start\",\"sequence\":" + std::to_string(sequence_) +
+                    ",\"fixtureId\":\"" + escape(fixtureId) + "\",\"sessionToken\":\"" + escape(sessionToken) + "\"}");
 }
 
-bool BridgeClient::sendMatchResult(const std::string& token, const std::string& fixtureId, int yourScore, int opponentScore, const std::vector<PlayerLine>& players) {
-  if (!sendHello(token)) return false;
+bool BridgeClient::sendMatchResult(const std::string& sessionToken, const std::string& fixtureId, int yourScore, int opponentScore,
+                                   const std::vector<PlayerLine>& players) {
   ++sequence_;
   std::string body = "{\"type\":\"match-result\",\"eventId\":\"" + escape(fixtureId) + ":result\",\"sequence\":" + std::to_string(sequence_) +
-                     ",\"fixtureId\":\"" + escape(fixtureId) + "\",\"yourScore\":" + std::to_string(yourScore) +
-                     ",\"opponentScore\":" + std::to_string(opponentScore) + ",\"players\":[";
+                     ",\"fixtureId\":\"" + escape(fixtureId) + "\",\"sessionToken\":\"" + escape(sessionToken) + "\",\"yourScore\":" +
+                     std::to_string(yourScore) + ",\"opponentScore\":" + std::to_string(opponentScore) + ",\"players\":[";
   for (size_t index = 0; index < players.size(); ++index) {
     if (index > 0) body += ",";
     const PlayerLine& player = players[index];
@@ -94,14 +139,14 @@ bool BridgeClient::sendMatchResult(const std::string& token, const std::string& 
             ",\"saves\":" + std::to_string(player.saves) + ",\"shots\":" + std::to_string(player.shots) + "}";
   }
   body += "]}";
-  return sendLine(body);
+  return queueLine(body);
 }
 
-bool BridgeClient::sendMatchCancel(const std::string& token, const std::string& fixtureId, const std::string& reason) {
-  if (!sendHello(token)) return false;
+bool BridgeClient::sendMatchCancel(const std::string& sessionToken, const std::string& fixtureId, const std::string& reason) {
   ++sequence_;
-  return sendLine("{\"type\":\"match-cancel\",\"eventId\":\"" + escape(fixtureId) + ":cancel\",\"sequence\":" + std::to_string(sequence_) +
-                  ",\"fixtureId\":\"" + escape(fixtureId) + "\",\"reason\":\"" + escape(reason) + "\"}");
+  return queueLine("{\"type\":\"match-cancel\",\"eventId\":\"" + escape(fixtureId) + ":cancel\",\"sequence\":" + std::to_string(sequence_) +
+                   ",\"fixtureId\":\"" + escape(fixtureId) + "\",\"sessionToken\":\"" + escape(sessionToken) + "\",\"reason\":\"" + escape(reason) +
+                   "\"}");
 }
 
 #endif

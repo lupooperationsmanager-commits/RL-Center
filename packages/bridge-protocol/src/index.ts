@@ -13,10 +13,10 @@ export type BridgePlayerLine = {
 export type BridgeMessage =
   | { type: 'hello'; protocolVersion: number; token: string }
   | { type: 'heartbeat'; sequence: number }
-  | { type: 'match-start'; eventId: string; sequence: number; fixtureId: string }
-  | { type: 'match-update'; eventId: string; sequence: number; fixtureId: string; yourScore: number; opponentScore: number }
-  | { type: 'match-result'; eventId: string; sequence: number; fixtureId: string; yourScore: number; opponentScore: number; players: BridgePlayerLine[] }
-  | { type: 'match-cancel'; eventId: string; sequence: number; fixtureId: string; reason: string }
+  | { type: 'match-start'; eventId: string; sequence: number; fixtureId: string; sessionToken?: string }
+  | { type: 'match-update'; eventId: string; sequence: number; fixtureId: string; yourScore: number; opponentScore: number; sessionToken?: string }
+  | { type: 'match-result'; eventId: string; sequence: number; fixtureId: string; yourScore: number; opponentScore: number; players: BridgePlayerLine[]; sessionToken?: string }
+  | { type: 'match-cancel'; eventId: string; sequence: number; fixtureId: string; reason: string; sessionToken?: string }
 
 export type BridgeOutcome =
   | { status: 'pending'; fixtureId: string; eventIds: string[] }
@@ -57,7 +57,11 @@ function linesAreConsistent(yourScore: number, players: BridgePlayerLine[]): str
 }
 
 /** Accept a localhost plugin session. A rejected session changes nothing by itself. */
-export function reduceBridge(messages: BridgeMessage[], expectedToken: string): BridgeOutcome {
+export function reduceBridge(
+  messages: BridgeMessage[],
+  expectedToken: string,
+  options?: { matchToken?: string },
+): BridgeOutcome {
   if (!TOKEN.test(expectedToken)) return { status: 'rejected', reason: 'The session token is missing.' }
   const hello = messages[0]
   if (!hello || hello.type !== 'hello') return { status: 'rejected', reason: 'The session did not start with hello.' }
@@ -77,6 +81,9 @@ export function reduceBridge(messages: BridgeMessage[], expectedToken: string): 
     }
     sequence = message.sequence
     if (message.type === 'heartbeat') continue
+    if (options?.matchToken && message.sessionToken !== options.matchToken) {
+      return { status: 'rejected', reason: 'The match session token was rejected.' }
+    }
     if (!message.eventId || seen.has(message.eventId)) return { status: 'rejected', reason: 'The event id was already used.' }
     seen.add(message.eventId)
     eventIds.push(message.eventId)
@@ -158,26 +165,45 @@ export function mockCancelScript(token: string, fixtureId: string, nonce = 'canc
 export function probeConnections(input: {
   platform: string
   launcher: string
+  launcherInstalled: boolean
   rocketLeagueFound: boolean
   rocketLeagueRunning: boolean
   bakkesModFound: boolean
   pluginDllFound: boolean
+  pluginLoaded: boolean
   bridgeListening: boolean
   pluginAuthenticated: boolean
+  matchSessionReady: boolean
+  rlbotFound: boolean
+  replayFound: boolean
 }): { probes: ConnectionProbe[]; playReady: boolean } {
   const windows = input.platform === 'win32'
   const playReady =
     windows &&
     (input.launcher === 'steam' || input.launcher === 'epic') &&
+    input.launcherInstalled &&
     input.rocketLeagueFound &&
     input.rocketLeagueRunning &&
     input.bakkesModFound &&
     input.pluginDllFound &&
+    input.pluginLoaded &&
     input.bridgeListening &&
     input.pluginAuthenticated
   return {
     playReady,
     probes: [
+      {
+        name: 'Windows',
+        status: windows ? 'found' : 'missing',
+        detail: windows ? 'This process is Windows.' : 'This process is not Windows. A live Rocket League match cannot be verified here.',
+      },
+      {
+        name: 'Launcher installation',
+        status: input.launcherInstalled ? 'found' : windows ? 'missing' : 'not_checked',
+        detail: input.launcher === 'steam' || input.launcher === 'epic'
+          ? `Saved launcher: ${input.launcher}. ${input.launcherInstalled ? 'The launcher file was found.' : 'The launcher file was not found.'}`
+          : 'Choose Steam or Epic in Setup. The choice is saved and does not launch the game.',
+      },
       {
         name: 'Rocket League executable',
         status: input.rocketLeagueFound ? 'found' : windows ? 'missing' : 'not_checked',
@@ -201,15 +227,15 @@ export function probeConnections(input: {
         name: 'Career DLL',
         status: input.pluginDllFound ? 'installed' : 'missing',
         detail: input.pluginDllFound
-          ? 'rlcenter_career.dll is in the BakkesMod plugins folder. It has not been proven inside a match.'
-          : 'rlcenter_career.dll is not installed. The C++ source is in native/rlcenter_career and this machine has not produced the DLL.',
+          ? 'rlcenter_career.dll is in the BakkesMod plugins folder. The file alone cannot authorize a result.'
+          : 'rlcenter_career.dll is not installed. Choose the compiled DLL in Setup and approve the copy.',
       },
       {
-        name: 'Plugin authenticated',
-        status: input.pluginAuthenticated ? 'authenticated' : 'unloaded',
-        detail: input.pluginAuthenticated
-          ? 'The armed session received hello on the loopback bridge.'
-          : 'No plugin has authenticated. A renderer flag cannot mark a match genuine.',
+        name: 'DLL loaded',
+        status: input.pluginLoaded ? 'authenticated' : 'unloaded',
+        detail: input.pluginLoaded
+          ? 'The plugin socket is open after hello.'
+          : 'The plugin has not connected. A DLL sitting in a folder is not loaded.',
       },
       {
         name: 'Local bridge',
@@ -219,14 +245,30 @@ export function probeConnections(input: {
           : 'The local bridge is not listening.',
       },
       {
+        name: 'Plugin authenticated',
+        status: input.pluginAuthenticated ? 'authenticated' : 'unloaded',
+        detail: input.pluginAuthenticated
+          ? 'The plugin hello was accepted. A match session is a separate step.'
+          : 'The plugin has not authenticated. Play Match is not required for this step.',
+      },
+      {
+        name: 'Match session',
+        status: input.matchSessionReady ? 'found' : 'not_checked',
+        detail: input.matchSessionReady
+          ? 'Play Match armed a match session. A result still needs match-start and match-result.'
+          : 'Match session is not armed. Authentication does not require Play Match.',
+      },
+      {
         name: 'RLBot',
-        status: 'not_checked',
-        detail: 'RLBot v5 is the chosen target and is still pre-release. It is not installed or started.',
+        status: input.rlbotFound ? 'found' : 'not_checked',
+        detail: input.rlbotFound
+          ? 'RLBot was found. It has not been started. Online matchmaking is not used.'
+          : 'RLBot v5 is the offline target and was not found. It was not started.',
       },
       {
         name: 'Replay folder',
-        status: 'not_checked',
-        detail: 'No replay directory has been scanned.',
+        status: input.replayFound ? 'found' : 'not_checked',
+        detail: input.replayFound ? 'A Rocket League demos folder was found. No replay has been parsed.' : 'No replay directory has been found.',
       },
       {
         name: 'Windows installer',
@@ -261,7 +303,7 @@ export function sessionPhase(messages: BridgeMessage[], expectedToken: string, l
 
 export function refusePlayUnlessReady(playReady: boolean): void {
   if (!playReady) {
-    throw new Error('Play Match stays off until Rocket League, BakkesMod, and rlcenter_career.dll complete a live handshake.')
+    throw new Error('Play Match stays off until Windows, the game, BakkesMod, and an authenticated plugin are all ready.')
   }
 }
 
@@ -335,8 +377,10 @@ export function pluginInstallPlan(): {
     built: false,
     destination: '%APPDATA%\\bakkesmod\\bakkesmod\\plugins\\rlcenter_career.dll',
     copiesFiles: false,
-    detail: 'The C++ source is in native/rlcenter_career. No DLL has been compiled, so install and repair copy nothing.',
+    detail: 'Choose rlcenter_career.dll from the Windows build artifact or a local build. Nothing is copied until you approve it.',
   }
 }
 
-export { startCareerBridge, type CareerBridge } from './server'
+export { sealMatchWitness, consumeMatchWitness, type SealedWitness } from './witness'
+export { inspectPluginFile, installCareerPlugin } from './install'
+export { startCareerBridge, type CareerBridge, type BridgeHealth } from './server'

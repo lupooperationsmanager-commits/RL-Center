@@ -305,7 +305,8 @@ export type RlCenterApi = {
   listPersonHistory: (careerId: string, personId: string) => Promise<PersonHistoryRecord[]>
   playMatch: (careerId: string) => Promise<{ armed: boolean; launched: false; fixtureId: string; detail: string }>
   matchPlan: (careerId: string) => Promise<{ launched: false; decalForced: false; skill: string; note: string }>
-  repairPlugin: () => Promise<never>
+  previewPlugin: () => Promise<{ fileName: string; source: string; bytes: number; detail: string; destination: string; copiesFiles: false }>
+  installPlugin: () => Promise<{ copied: boolean; destination: string; backupPath: string | null; detail: string }>
   connectionStatus: () => Promise<{
     playReady: boolean
     probes: Array<{ name: string; status: string; detail: string }>
@@ -316,6 +317,8 @@ export type RlCenterApi = {
       port: number
       phase: string
       authenticated: boolean
+      pluginLoaded: boolean
+      matchSessionReady: boolean
       lastError: string | null
     }
   }>

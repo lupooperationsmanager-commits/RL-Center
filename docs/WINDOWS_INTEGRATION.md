@@ -15,12 +15,14 @@ cmake --build build --config Release
 
 4. The expected output is `rlcenter_career.dll`. Copy it only after you approve the copy, into `%APPDATA%\bakkesmod\bakkesmod\plugins\`.
 5. In BakkesMod press F6 and run `plugin load rlcenter_career`.
-6. RL center writes `%APPDATA%\bakkesmod\rlcenter_session.json` only after Play Match is armed on Windows. The file holds the session token, fixture id, and player name. The plugin must not log the token. The renderer never receives the token.
-7. Electron listens on `127.0.0.1:27401` for the life of the app. The plugin speaks protocol version 1: `hello`, `match-start`, `match-update`, `match-result`, and `match-cancel`. A result becomes `rocket_league` only when the DLL file is present on Windows.
+6. On Windows, RL center writes `%APPDATA%\bakkesmod\rlcenter_connection.json` when the app starts. The plugin reads that file and sends `hello` before any match. The token is not logged and is not sent to the renderer.
+7. Play Match writes a separate `%APPDATA%\bakkesmod\rlcenter_session.json` with its own token, session id, fixture id, and player name. That file is not required for the plugin to authenticate.
+8. Electron listens on `127.0.0.1:27401`. A result becomes `rocket_league` only after the plugin authenticated, the match was armed, and the bridge received `match-start` and `match-result` for that fixture on Windows. A DLL found in a folder does not authorize the result.
+9. In Setup, choose `rlcenter_career.dll` and approve the copy. The destination is `%APPDATA%\bakkesmod\bakkesmod\plugins\rlcenter_career.dll`. An older copy of this plugin is saved as `rlcenter_career.dll.bak`. Other plugins are not touched. Then press F6 in BakkesMod and run `plugin load rlcenter_career`.
 
 The CMake target links `lib/pluginsdk.lib`, which is the library in the public SDK. The source uses `HookEventWithCaller<ServerWrapper>`, `UnhookEvent`, `GetPRIs`, `GetTeams`, `GetScore`, and the PRI match counters. Those signatures were checked against a local clone of https://github.com/bakkesmodorg/BakkesModSDK. The clone is not in this repository. This Linux machine did not compile the DLL.
 
-Windows CI run 46805779852 compiled `rlcenter_career.dll` with MSVC 19.52 and uploaded it as the `rlcenter_career` artifact. Download that artifact on the Windows machine, then approve the copy into `%APPDATA%\bakkesmod\bakkesmod\plugins\`. A compiled DLL is not a played match.
+Windows CI run 46817331574 compiled the plugin from commit `94e1f08`, including the separate connection and match tokens, and uploaded the `rlcenter_career` artifact (35,740 bytes). Use that artifact, not the earlier one from run 46805779852. A compiled DLL is not a played match. The installer script remains unsigned and has not been compiled.
 
 ## RLBot
 

@@ -12,3 +12,12 @@ struct CareerSession {
 
 // Reads %APPDATA%\bakkesmod\rlcenter_session.json. The token is never logged.
 CareerSession readCareerSession();
+
+struct PluginConnection {
+  bool loaded = false;
+  std::string token;
+  std::string error;
+};
+
+// Reads %APPDATA%\bakkesmod\rlcenter_connection.json. This is separate from a match session.
+PluginConnection readPluginConnection();

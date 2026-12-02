@@ -57,3 +57,28 @@ CareerSession readCareerSession() {
   session.loaded = true;
   return session;
 }
+
+PluginConnection readPluginConnection() {
+  PluginConnection connection;
+  const char* appData = std::getenv("APPDATA");
+  if (appData == nullptr || appData[0] == '\0') {
+    connection.error = "APPDATA is not set, so the RL center connection file was not read.";
+    return connection;
+  }
+  const std::string path = std::string(appData) + "\\bakkesmod\\rlcenter_connection.json";
+  std::ifstream input(path);
+  if (!input) {
+    connection.error = "The RL center connection file is missing. Open RL center so the plugin can authenticate.";
+    return connection;
+  }
+  std::ostringstream buffer;
+  buffer << input.rdbuf();
+  connection.token = jsonString(buffer.str(), "token");
+  if (connection.token.size() < 16) {
+    connection.token.clear();
+    connection.error = "The RL center connection file has no usable token. The token was not logged.";
+    return connection;
+  }
+  connection.loaded = true;
+  return connection;
+}

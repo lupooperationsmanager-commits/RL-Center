@@ -1,6 +1,6 @@
-import { connect } from 'node:net'
+import { connect, type Socket } from 'node:net'
 import { describe, expect, it } from 'vitest'
-import { startCareerBridge, type ArmedSession } from './server'
+import { startCareerBridge } from './server'
 
 const players = [
   { name: 'Atow.', goals: 1, assists: 1, saves: 1, shots: 2 },
@@ -8,88 +8,107 @@ const players = [
   { name: 'zen', goals: 1, assists: 0, saves: 0, shots: 2 },
 ]
 
-function send(port: number, lines: unknown[]): Promise<void> {
+function hold(port: number, send: (socket: Socket) => void): Promise<Socket> {
   return new Promise((resolve, reject) => {
-    const socket = connect({ port, host: '127.0.0.1' }, () => {
-      socket.write(`${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
-      socket.end()
-    })
+    const socket = connect({ port, host: '127.0.0.1' }, () => resolve(socket))
     socket.on('error', reject)
-    socket.on('close', () => resolve())
+    socket.once('connect', () => send(socket))
   })
 }
 
-async function settled(port: number, lines: unknown[]): Promise<void> {
-  await send(port, lines)
-  await new Promise((resolve) => setTimeout(resolve, 30))
-}
+const pause = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('career bridge', () => {
-  it('listens on loopback, authenticates one session, and rejects a bad token', async () => {
+  it('authenticates before a match is armed and rejects a result for another fixture', async () => {
     const seen: string[] = []
     const bridge = await startCareerBridge({
       port: 0,
       onTerminal: (event) => seen.push(event.outcome.status),
     })
     expect(bridge.health().address).toBe('127.0.0.1')
-    expect(bridge.health().listening).toBe(true)
     expect(bridge.health().authenticated).toBe(false)
-    const session = bridge.arm({ careerId: 'career-1', fixtureId: 'fixture-1' })
-    await settled(bridge.port, [{ type: 'hello', protocolVersion: 1, token: 'wrongtokenvalue01' }])
+    expect(bridge.health().matchSessionReady).toBe(false)
+    const socket = await hold(bridge.port, (client) => {
+      client.write(`${JSON.stringify({ type: 'hello', protocolVersion: 1, token: 'wrongtokenvalue01' })}\n`)
+    })
+    await pause()
     expect(bridge.health().authenticated).toBe(false)
     expect(bridge.health().lastError).toMatch(/token/)
-    await settled(bridge.port, [
-      { type: 'hello', protocolVersion: 1, token: session.token },
-      { type: 'match-start', eventId: 'a-start', sequence: 1, fixtureId: 'other-fixture' },
-    ])
-    expect(bridge.health().phase).toBe('error')
-    expect(seen).toEqual([])
-    await settled(bridge.port, [
-      { type: 'hello', protocolVersion: 1, token: session.token },
-      { type: 'match-start', eventId: 'b-start', sequence: 1, fixtureId: 'fixture-1' },
-      { type: 'match-result', eventId: 'b-result', sequence: 2, fixtureId: 'fixture-1', yourScore: 3, opponentScore: 1, players },
-    ])
-    expect(seen).toEqual(['result'])
+    socket.write(`${JSON.stringify({ type: 'hello', protocolVersion: 1, token: bridge.connectionToken() })}\n`)
+    await pause()
     expect(bridge.health().authenticated).toBe(true)
+    expect(bridge.health().pluginLoaded).toBe(true)
+    expect(bridge.health().matchSessionReady).toBe(false)
+    socket.write(
+      `${JSON.stringify({ type: 'match-start', eventId: 'early', sequence: 1, fixtureId: 'fixture-1', sessionToken: 'notamatchtoken01' })}\n`,
+    )
+    await pause()
+    expect(bridge.health().lastError).toMatch(/No match session/)
+    expect(bridge.health().authenticated).toBe(true)
+    expect(seen).toEqual([])
+    const session = bridge.arm({ careerId: 'career-1', fixtureId: 'fixture-1' })
+    expect(bridge.health().matchSessionReady).toBe(true)
+    expect(session.token).not.toBe(bridge.connectionToken())
+    socket.write(
+      `${JSON.stringify({ type: 'match-start', eventId: 'wrong', sequence: 1, fixtureId: 'other-fixture', sessionToken: session.token })}\n`,
+    )
+    await pause()
+    expect(bridge.health().lastError).toMatch(/different match/)
+    expect(seen).toEqual([])
+    socket.write(
+      `${[
+        JSON.stringify({ type: 'match-start', eventId: 'b-start', sequence: 1, fixtureId: 'fixture-1', sessionToken: session.token }),
+        JSON.stringify({
+          type: 'match-result',
+          eventId: 'b-result',
+          sequence: 2,
+          fixtureId: 'fixture-1',
+          sessionToken: session.token,
+          yourScore: 3,
+          opponentScore: 1,
+          players,
+        }),
+      ].join('\n')}\n`,
+    )
+    await pause()
+    expect(seen).toEqual(['result'])
     expect(bridge.health().phase).toBe('completed')
-    await settled(bridge.port, [
-      { type: 'hello', protocolVersion: 1, token: session.token },
-      { type: 'heartbeat', sequence: 3 },
-    ])
-    expect(bridge.health().lastError).toMatch(/already finished/)
+    socket.end()
     await bridge.stop()
   })
 
-  it('keeps the fixture path open when the plugin disconnects before a result', async () => {
+  it('does not award a result when the plugin disconnects or cancels', async () => {
     const seen: string[] = []
     const bridge = await startCareerBridge({ port: 0, onTerminal: (event) => seen.push(event.outcome.status) })
-    const session: ArmedSession = bridge.arm({ careerId: 'career-1', fixtureId: 'fixture-1' })
-    await new Promise<void>((resolve, reject) => {
-      const socket = connect({ port: bridge.port, host: '127.0.0.1' }, () => {
-        socket.write(`${JSON.stringify({ type: 'hello', protocolVersion: 1, token: session.token })}\n`)
-        socket.destroy()
-        setTimeout(resolve, 30)
-      })
-      socket.on('error', reject)
+    const socket = await hold(bridge.port, (client) => {
+      client.write(`${JSON.stringify({ type: 'hello', protocolVersion: 1, token: bridge.connectionToken() })}\n`)
     })
-    expect(bridge.health().lastError).toMatch(/disconnected/)
+    await pause()
+    expect(bridge.health().authenticated).toBe(true)
+    socket.destroy()
+    await pause()
+    expect(bridge.health().authenticated).toBe(false)
     expect(seen).toEqual([])
-    const cancelled = await new Promise<string>((resolve) => {
-      const next = startCareerBridge({
-        port: 0,
-        onTerminal: (event) => resolve(event.outcome.status),
-      })
-      void next.then(async (open) => {
-        const armed = open.arm({ careerId: 'career-1', fixtureId: 'fixture-1' })
-        await settled(open.port, [
-          { type: 'hello', protocolVersion: 1, token: armed.token },
-          { type: 'match-start', eventId: 'c-start', sequence: 1, fixtureId: 'fixture-1' },
-          { type: 'match-cancel', eventId: 'c-cancel', sequence: 2, fixtureId: 'fixture-1', reason: 'left' },
-        ])
-        await open.stop()
-      })
+    const session = bridge.arm({ careerId: 'career-1', fixtureId: 'fixture-1' })
+    const again = await hold(bridge.port, (client) => {
+      client.write(
+        `${[
+          JSON.stringify({ type: 'hello', protocolVersion: 1, token: bridge.connectionToken() }),
+          JSON.stringify({ type: 'match-start', eventId: 'c-start', sequence: 1, fixtureId: 'fixture-1', sessionToken: session.token }),
+          JSON.stringify({
+            type: 'match-cancel',
+            eventId: 'c-cancel',
+            sequence: 2,
+            fixtureId: 'fixture-1',
+            sessionToken: session.token,
+            reason: 'left',
+          }),
+        ].join('\n')}\n`,
+      )
     })
-    expect(cancelled).toBe('cancelled')
+    await pause()
+    expect(seen).toEqual(['cancelled'])
+    again.end()
     await bridge.stop()
   })
 })
