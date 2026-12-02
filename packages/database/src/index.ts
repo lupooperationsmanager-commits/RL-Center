@@ -71,7 +71,8 @@ export type CareerRecord = {
 
 export type AccountBalance = {
   id: string
-  kind: 'team_cash' | 'player_cash' | 'staff_cash' | 'owner_equity' | 'transfer_expense'
+  kind: 'team_cash' | 'player_cash' | 'staff_cash' | 'person_cash' | 'owner_equity' | 'transfer_expense' | 'prize_income'
+  personId: string | null
   name: string
   balanceCents: number
 }
@@ -156,7 +157,45 @@ function migrate(db: DatabaseSync): void {
       id TEXT PRIMARY KEY,
       career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
       kind TEXT NOT NULL,
-      name TEXT NOT NULL
+      name TEXT NOT NULL,
+      person_id TEXT
+    );
+    CREATE TABLE IF NOT EXISTS seasons (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      number INTEGER NOT NULL,
+      label TEXT NOT NULL,
+      stage TEXT NOT NULL,
+      status TEXT NOT NULL,
+      champion_team_id TEXT,
+      champion_name TEXT,
+      prize_cents INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS trophies (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL REFERENCES careers(id) ON DELETE CASCADE,
+      season_id TEXT NOT NULL,
+      competition TEXT NOT NULL,
+      team_id TEXT NOT NULL,
+      team_name TEXT NOT NULL,
+      won_on TEXT NOT NULL,
+      prize_cents INTEGER NOT NULL,
+      provenance TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS standing_history (
+      id TEXT PRIMARY KEY,
+      career_id TEXT NOT NULL,
+      season_id TEXT NOT NULL,
+      season_number INTEGER NOT NULL,
+      team_id TEXT NOT NULL,
+      team_name TEXT NOT NULL,
+      played INTEGER NOT NULL,
+      wins INTEGER NOT NULL,
+      draws INTEGER NOT NULL,
+      losses INTEGER NOT NULL,
+      goals_for INTEGER NOT NULL,
+      goals_against INTEGER NOT NULL,
+      points INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS journal_entries (
       id TEXT PRIMARY KEY,
@@ -280,7 +319,20 @@ function migrate(db: DatabaseSync): void {
   if (!version3) {
     db.prepare('INSERT INTO schema_migrations (version) VALUES (3)').run()
   }
+  const version4 = db.prepare('SELECT version FROM schema_migrations WHERE version = 4').get()
+  if (!version4) {
+    db.prepare('INSERT INTO schema_migrations (version) VALUES (4)').run()
+  }
+  ensureColumn(db, 'accounts', 'person_id', 'ALTER TABLE accounts ADD COLUMN person_id TEXT')
+  ensureColumn(db, 'fixtures', 'home_team_id', 'ALTER TABLE fixtures ADD COLUMN home_team_id TEXT')
+  ensureColumn(db, 'fixtures', 'home_team_name', 'ALTER TABLE fixtures ADD COLUMN home_team_name TEXT')
+  ensureColumn(db, 'fixtures', 'round', `ALTER TABLE fixtures ADD COLUMN round TEXT NOT NULL DEFAULT 'group'`)
   repairFinanceAccounts(db)
+}
+
+function ensureColumn(db: DatabaseSync, table: string, column: string, statement: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+  if (!columns.some((item) => item.name === column)) db.exec(statement)
 }
 
 function mapCareer(row: CareerRow): CareerRecord {
@@ -376,6 +428,7 @@ export function createCareer(
     insertAccount.run(teamCash, id, 'team_cash', `${team.team} team bank`)
     insertAccount.run(playerCash, id, 'player_cash', `${parsed.characterName} personal bank`)
     insertAccount.run(randomUUID(), id, 'staff_cash', 'Staff bank')
+    insertAccount.run(randomUUID(), id, 'prize_income', 'Championship prize income')
     insertAccount.run(equity, id, 'owner_equity', 'Career-start equity')
     insertAccount.run(randomUUID(), id, 'transfer_expense', 'Transfer and fee expense')
     const entryId = randomUUID()
@@ -399,6 +452,7 @@ export function createCareer(
       opponent: otherTeams.find((item) => item.hasPlayers !== false) ?? null,
     })
     ensureCompetition(db, id, otherTeams)
+    ensureSeason(db, id)
     db.exec('COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
@@ -454,27 +508,29 @@ export function advanceCareerDay(db: DatabaseSync, id: string, nowIso = new Date
 export function accountBalances(db: DatabaseSync, careerId: string): AccountBalance[] {
   const rows = db
     .prepare(
-      `SELECT a.id, a.kind, a.name,
+      `SELECT a.id, a.kind, a.name, a.person_id,
               COALESCE(SUM(l.debit_cents), 0) AS debit_cents,
               COALESCE(SUM(l.credit_cents), 0) AS credit_cents
        FROM accounts a
        LEFT JOIN journal_lines l ON l.account_id = a.id
        WHERE a.career_id = ?
        GROUP BY a.id
-       ORDER BY a.kind`,
+       ORDER BY a.kind, a.name`,
     )
     .all(careerId) as Array<{
     id: string
     kind: AccountBalance['kind']
     name: string
+    person_id: string | null
     debit_cents: number | bigint
     credit_cents: number | bigint
   }>
   return rows.map((row) => {
     const debit = Number(row.debit_cents)
     const credit = Number(row.credit_cents)
-    const balance = row.kind === 'owner_equity' ? credit - debit : debit - credit
-    return { id: row.id, kind: row.kind, name: row.name, balanceCents: balance }
+    const creditNormal = row.kind === 'owner_equity' || row.kind === 'prize_income'
+    const balance = creditNormal ? credit - debit : debit - credit
+    return { id: row.id, kind: row.kind, name: row.name, personId: row.person_id, balanceCents: balance }
   })
 }
 
@@ -541,6 +597,9 @@ export type FixtureRecord = {
   matchDay: string
   opponentName: string
   opponentTeamId: string
+  homeTeamId: string | null
+  homeTeamName: string | null
+  round: string
   status: 'scheduled' | 'simulated'
   yourScore: number | null
   opponentScore: number | null
@@ -649,6 +708,7 @@ function insertPerson(
     person.ratingProvenance,
   )
   writeAttributes(db, id, attributesAround(person.displayName, person.ovr))
+  ensurePersonAccount(db, careerId, id, person.displayName, person.kind)
   return id
 }
 
@@ -798,6 +858,9 @@ export function listFixtures(db: DatabaseSync, careerId: string): FixtureRecord[
     match_day: string
     opponent_name: string
     opponent_team_id: string
+    home_team_id: string | null
+    home_team_name: string | null
+    round: string | null
     status: 'scheduled' | 'simulated'
     your_score: number | null
     opponent_score: number | null
@@ -808,6 +871,9 @@ export function listFixtures(db: DatabaseSync, careerId: string): FixtureRecord[
     matchDay: row.match_day,
     opponentName: row.opponent_name,
     opponentTeamId: row.opponent_team_id,
+    homeTeamId: row.home_team_id,
+    homeTeamName: row.home_team_name,
+    round: row.round ?? 'group',
     status: row.status,
     yourScore: row.your_score,
     opponentScore: row.opponent_score,
@@ -831,16 +897,35 @@ export function listNotifications(db: DatabaseSync, careerId: string): Notificat
   }))
 }
 
+function userPlays(fixture: FixtureRecord, career: CareerRecord): boolean {
+  const home = fixture.homeTeamId ?? career.teamId
+  return home === career.teamId || fixture.opponentTeamId === career.teamId
+}
+
 export function simulateNextFixture(db: DatabaseSync, careerId: string): FixtureRecord {
   const career = getCareer(db, careerId)
   if (!career) throw new Error('Career was not found.')
-  const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled')
+  const scheduled = listFixtures(db, careerId).filter((item) => item.status === 'scheduled')
+  const fixture = scheduled.find((item) => userPlays(item, career)) ?? scheduled[0]
   if (!fixture) throw new Error('No scheduled match is saved.')
-  const starters = listPeople(db, careerId).filter((person) => person.starterSlot !== null)
+  for (const earlier of scheduled) {
+    if (earlier.id === fixture.id) break
+    if (!userPlays(earlier, career)) resolveNeutral(db, career, earlier)
+  }
+  if (userPlays(fixture, career)) resolveUserMatch(db, career, fixture)
+  else resolveNeutral(db, career, fixture)
+  advanceBracket(db, career)
+  const updated = listFixtures(db, careerId).find((item) => item.id === fixture.id)
+  if (!updated) throw new Error('Match result was not saved.')
+  return updated
+}
+
+function resolveUserMatch(db: DatabaseSync, career: CareerRecord, fixture: FixtureRecord): void {
+  const starters = listPeople(db, career.id).filter((person) => person.starterSlot !== null && person.kind !== 'staff')
   const yourOvr = starters.length
     ? Math.round(starters.reduce((sum, person) => sum + person.ovr, 0) / starters.length)
     : 60
-  const score = simulateScore(yourOvr, estimateOvr(fixture.opponentName), `${careerId}:${fixture.id}`)
+  const score = simulateScore(yourOvr, estimateOvr(fixture.opponentName), `${career.id}:${fixture.id}`)
   db.prepare(`UPDATE fixtures SET status = 'simulated', your_score = ?, opponent_score = ? WHERE id = ?`).run(
     score.yours,
     score.opponent,
@@ -853,17 +938,54 @@ export function simulateNextFixture(db: DatabaseSync, careerId: string): Fixture
       'UPDATE people SET games = games + 1, wins = wins + ?, goals = goals + ?, assists = assists + ?, saves = saves + 1 WHERE id = ?',
     ).run(won ? 1 : 0, goals, index === 1 ? Math.min(score.yours, 1) : 0, person.id)
   })
-  applyResult(db, career, fixture.opponentTeamId, fixture.opponentName, score.yours, score.opponent)
+  if (won) developStarters(db, career.id)
+  const homeId = fixture.homeTeamId ?? career.teamId
+  const homeName = fixture.homeTeamName ?? career.teamName
+  recordMatch(db, career.id, homeId, homeName, fixture.opponentTeamId, fixture.opponentName, score.yours, score.opponent)
   db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
     randomUUID(),
-    careerId,
+    career.id,
     `Simulated ${score.yours}-${score.opponent} against ${fixture.opponentName}. Career standings were updated. This was not a live Rocket League match.`,
     career.currentDay,
     'in_universe_generated',
   )
-  const updated = listFixtures(db, careerId).find((item) => item.id === fixture.id)
-  if (!updated) throw new Error('Match result was not saved.')
-  return updated
+}
+
+function resolveNeutral(db: DatabaseSync, career: CareerRecord, fixture: FixtureRecord): void {
+  const homeName = fixture.homeTeamName ?? 'Home'
+  const score = simulateScore(estimateOvr(homeName), estimateOvr(fixture.opponentName), `${career.id}:${fixture.id}`)
+  const homeScore = score.yours >= score.opponent ? score.yours : score.yours + 1
+  db.prepare(`UPDATE fixtures SET status = 'simulated', your_score = ?, opponent_score = ? WHERE id = ?`).run(
+    homeScore,
+    score.opponent,
+    fixture.id,
+  )
+  recordMatch(
+    db,
+    career.id,
+    fixture.homeTeamId ?? career.teamId,
+    homeName,
+    fixture.opponentTeamId,
+    fixture.opponentName,
+    homeScore,
+    score.opponent,
+  )
+  db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+    randomUUID(),
+    career.id,
+    `Simulated ${homeScore}-${score.opponent} between ${homeName} and ${fixture.opponentName}. This was not a live Rocket League match.`,
+    career.currentDay,
+    'in_universe_generated',
+  )
+}
+
+export function developStarters(db: DatabaseSync, careerId: string): void {
+  const starters = listPeople(db, careerId).filter((person) => person.starterSlot !== null && person.kind !== 'staff')
+  for (const person of starters) {
+    if (person.ovr >= person.potential || person.ovr >= 100) continue
+    db.prepare('UPDATE people SET ovr = ovr + 1 WHERE id = ?').run(person.id)
+    writeAttributes(db, person.id, shiftAttributes(person.attributes, 1))
+  }
 }
 
 export type ContractTerms = {
@@ -932,6 +1054,407 @@ export type BoardDecision = {
   decidedOn: string | null
 }
 
+const SEASON_PRIZE_CENTS = 10_000_000
+
+function ensurePersonAccount(
+  db: DatabaseSync,
+  careerId: string,
+  personId: string,
+  displayName: string,
+  personKind: string,
+): string {
+  const linked = db.prepare('SELECT id FROM accounts WHERE career_id = ? AND person_id = ?').get(careerId, personId) as
+    | { id: string }
+    | undefined
+  if (linked) return linked.id
+  if (personKind === 'created') {
+    const legacy = db
+      .prepare(`SELECT id FROM accounts WHERE career_id = ? AND kind = 'player_cash' AND person_id IS NULL`)
+      .get(careerId) as { id: string } | undefined
+    if (legacy) {
+      db.prepare('UPDATE accounts SET person_id = ?, name = ? WHERE id = ?').run(personId, `${displayName} personal bank`, legacy.id)
+      return legacy.id
+    }
+  }
+  const id = randomUUID()
+  db.prepare('INSERT INTO accounts (id, career_id, kind, name, person_id) VALUES (?, ?, ?, ?, ?)').run(
+    id,
+    careerId,
+    'person_cash',
+    `${displayName} personal bank`,
+    personId,
+  )
+  return id
+}
+
+function redirectMispostedWages(db: DatabaseSync): void {
+  const lines = db
+    .prepare(
+      `SELECT e.career_id, e.idempotency_key, e.posted_on, l.account_id, l.debit_cents, a.person_id
+       FROM journal_entries e
+       JOIN journal_lines l ON l.entry_id = e.id
+       JOIN accounts a ON a.id = l.account_id
+       WHERE e.idempotency_key LIKE 'payment:%' AND l.debit_cents > 0 AND a.kind IN ('player_cash', 'staff_cash')`,
+    )
+    .all() as Array<{
+    career_id: string
+    idempotency_key: string
+    posted_on: string
+    account_id: string
+    debit_cents: number | bigint
+    person_id: string | null
+  }>
+  for (const line of lines) {
+    const paymentId = line.idempotency_key.slice('payment:'.length)
+    const payment = db
+      .prepare(
+        `SELECT p.person_id, p.kind, people.display_name, people.kind AS person_kind
+         FROM scheduled_payments p JOIN people ON people.id = p.person_id WHERE p.id = ?`,
+      )
+      .get(paymentId) as { person_id: string; kind: string; display_name: string; person_kind: string } | undefined
+    if (!payment || payment.kind === 'transfer_installment' || line.person_id === payment.person_id) continue
+    const redirectKey = `payment-recipient:${paymentId}`
+    if (db.prepare('SELECT id FROM journal_entries WHERE idempotency_key = ?').get(redirectKey)) continue
+    const destination = ensurePersonAccount(db, line.career_id, payment.person_id, payment.display_name, payment.person_kind)
+    const amount = Number(line.debit_cents)
+    const entryId = randomUUID()
+    db.prepare(`INSERT INTO journal_entries (id, career_id, posted_on, memo, idempotency_key) VALUES (?, ?, ?, ?, ?)`).run(
+      entryId,
+      line.career_id,
+      line.posted_on,
+      `Corrected ${payment.kind.replaceAll('_', ' ')} for ${payment.display_name}`,
+      redirectKey,
+    )
+    db.prepare(`INSERT INTO journal_lines (id, entry_id, account_id, debit_cents, credit_cents) VALUES (?, ?, ?, ?, ?)`).run(
+      randomUUID(),
+      entryId,
+      line.account_id,
+      0,
+      amount,
+    )
+    db.prepare(`INSERT INTO journal_lines (id, entry_id, account_id, debit_cents, credit_cents) VALUES (?, ?, ?, ?, ?)`).run(
+      randomUUID(),
+      entryId,
+      destination,
+      amount,
+      0,
+    )
+  }
+}
+
+function ensureSeason(db: DatabaseSync, careerId: string): string {
+  const active = db.prepare(`SELECT id FROM seasons WHERE career_id = ? AND status = 'active'`).get(careerId) as
+    | { id: string }
+    | undefined
+  if (active) return active.id
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  const row = db.prepare('SELECT COALESCE(MAX(number), 0) AS n FROM seasons WHERE career_id = ?').get(careerId) as {
+    n: number | bigint
+  }
+  const number = Number(row.n) + 1
+  const id = randomUUID()
+  db.prepare(
+    `INSERT INTO seasons (id, career_id, number, label, stage, status, champion_team_id, champion_name, prize_cents)
+     VALUES (?, ?, ?, ?, 'group', 'active', NULL, NULL, 0)`,
+  ).run(id, careerId, number, `${career.sheet} career season ${number}`)
+  return id
+}
+
+export type SeasonRecord = {
+  id: string
+  careerId: string
+  number: number
+  label: string
+  stage: string
+  status: string
+  championTeamId: string | null
+  championName: string | null
+  prizeCents: number
+}
+
+export type TrophyRecord = {
+  id: string
+  careerId: string
+  seasonId: string
+  competition: string
+  teamId: string
+  teamName: string
+  wonOn: string
+  prizeCents: number
+  provenance: string
+}
+
+export type StandingHistoryRecord = StandingRecord & { seasonId: string; seasonNumber: number }
+
+export function listSeasons(db: DatabaseSync, careerId: string): SeasonRecord[] {
+  const rows = db.prepare('SELECT * FROM seasons WHERE career_id = ? ORDER BY number').all(careerId) as Array<{
+    id: string
+    career_id: string
+    number: number
+    label: string
+    stage: string
+    status: string
+    champion_team_id: string | null
+    champion_name: string | null
+    prize_cents: number
+  }>
+  return rows.map((row) => ({
+    id: row.id,
+    careerId: row.career_id,
+    number: row.number,
+    label: row.label,
+    stage: row.stage,
+    status: row.status,
+    championTeamId: row.champion_team_id,
+    championName: row.champion_name,
+    prizeCents: row.prize_cents,
+  }))
+}
+
+export function listTrophies(db: DatabaseSync, careerId: string): TrophyRecord[] {
+  const rows = db.prepare('SELECT * FROM trophies WHERE career_id = ? ORDER BY won_on').all(careerId) as Array<{
+    id: string
+    career_id: string
+    season_id: string
+    competition: string
+    team_id: string
+    team_name: string
+    won_on: string
+    prize_cents: number
+    provenance: string
+  }>
+  return rows.map((row) => ({
+    id: row.id,
+    careerId: row.career_id,
+    seasonId: row.season_id,
+    competition: row.competition,
+    teamId: row.team_id,
+    teamName: row.team_name,
+    wonOn: row.won_on,
+    prizeCents: row.prize_cents,
+    provenance: row.provenance,
+  }))
+}
+
+export function listStandingHistory(db: DatabaseSync, careerId: string): StandingHistoryRecord[] {
+  const rows = db
+    .prepare('SELECT * FROM standing_history WHERE career_id = ? ORDER BY season_number, points DESC')
+    .all(careerId) as Array<{
+    id: string
+    career_id: string
+    season_id: string
+    season_number: number
+    team_id: string
+    team_name: string
+    played: number
+    wins: number
+    draws: number
+    losses: number
+    goals_for: number
+    goals_against: number
+    points: number
+  }>
+  return rows.map((row) => ({
+    id: row.id,
+    careerId: row.career_id,
+    seasonId: row.season_id,
+    seasonNumber: row.season_number,
+    teamId: row.team_id,
+    teamName: row.team_name,
+    played: row.played,
+    wins: row.wins,
+    draws: row.draws,
+    losses: row.losses,
+    goalsFor: row.goals_for,
+    goalsAgainst: row.goals_against,
+    points: row.points,
+    provenance: 'career_simulated',
+  }))
+}
+
+function scheduleMatch(
+  db: DatabaseSync,
+  career: CareerRecord,
+  homeId: string,
+  homeName: string,
+  awayId: string,
+  awayName: string,
+  round: string,
+  day: string,
+): void {
+  if (awayId === career.teamId && homeId !== career.teamId) {
+    const swapId = homeId
+    const swapName = homeName
+    homeId = awayId
+    homeName = awayName
+    awayId = swapId
+    awayName = swapName
+  }
+  db.prepare(
+    `INSERT INTO fixtures (
+      id, career_id, match_day, opponent_name, opponent_team_id, status, your_score, opponent_score, home_team_id, home_team_name, round
+    ) VALUES (?, ?, ?, ?, ?, 'scheduled', NULL, NULL, ?, ?, ?)`,
+  ).run(randomUUID(), career.id, day, awayName, awayId, homeId, homeName, round)
+}
+
+function advanceBracket(db: DatabaseSync, career: CareerRecord): void {
+  const fixtures = listFixtures(db, career.id)
+  if (fixtures.some((fixture) => fixture.status === 'scheduled')) return
+  const season = listSeasons(db, career.id).find((item) => item.status === 'active')
+  if (!season || season.stage === 'finished') return
+  const table = listStandings(db, career.id)
+  const ranked = [...table].sort((a, b) => b.points - a.points || b.goalsFor - b.goalsAgainst - (a.goalsFor - a.goalsAgainst))
+  if (season.stage === 'group') {
+    if (ranked.length >= 4) {
+      scheduleMatch(db, career, ranked[0].teamId, ranked[0].teamName, ranked[3].teamId, ranked[3].teamName, 'semi', addDays(career.currentDay, 3))
+      scheduleMatch(db, career, ranked[1].teamId, ranked[1].teamName, ranked[2].teamId, ranked[2].teamName, 'semi', addDays(career.currentDay, 6))
+      db.prepare(`UPDATE seasons SET stage = 'playoff' WHERE id = ?`).run(season.id)
+    } else if (ranked.length >= 2) {
+      scheduleMatch(db, career, ranked[0].teamId, ranked[0].teamName, ranked[1].teamId, ranked[1].teamName, 'final', addDays(career.currentDay, 3))
+      db.prepare(`UPDATE seasons SET stage = 'final' WHERE id = ?`).run(season.id)
+    }
+    return
+  }
+  if (season.stage === 'playoff') {
+    const semis = fixtures.filter((fixture) => fixture.round === 'semi' && fixture.status === 'simulated')
+    if (semis.length < 2) return
+    const winners = semis.map((fixture) => winnerOf(fixture, career))
+    scheduleMatch(db, career, winners[0].id, winners[0].name, winners[1].id, winners[1].name, 'final', addDays(career.currentDay, 3))
+    db.prepare(`UPDATE seasons SET stage = 'final' WHERE id = ?`).run(season.id)
+    return
+  }
+  const final = fixtures.find((fixture) => fixture.round === 'final' && fixture.status === 'simulated')
+  if (final) crownChampion(db, career, season, final)
+}
+
+function winnerOf(fixture: FixtureRecord, career: CareerRecord): { id: string; name: string } {
+  const homeId = fixture.homeTeamId ?? career.teamId
+  const homeName = fixture.homeTeamName ?? career.teamName
+  const homeScore = fixture.yourScore ?? 0
+  const awayScore = fixture.opponentScore ?? 0
+  if (homeScore >= awayScore) return { id: homeId, name: homeName }
+  return { id: fixture.opponentTeamId, name: fixture.opponentName }
+}
+
+function crownChampion(db: DatabaseSync, career: CareerRecord, season: SeasonRecord, final: FixtureRecord): void {
+  const winner = winnerOf(final, career)
+  const already = db.prepare('SELECT id FROM trophies WHERE season_id = ?').get(season.id)
+  if (already) return
+  const prize = winner.id === career.teamId ? SEASON_PRIZE_CENTS : 0
+  db.prepare(
+    `INSERT INTO trophies (id, career_id, season_id, competition, team_id, team_name, won_on, prize_cents, provenance)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'career_simulated')`,
+  ).run(randomUUID(), career.id, season.id, season.label, winner.id, winner.name, career.currentDay, prize)
+  db.prepare(`UPDATE seasons SET stage = 'finished', champion_team_id = ?, champion_name = ?, prize_cents = ? WHERE id = ?`).run(
+    winner.id,
+    winner.name,
+    prize,
+    season.id,
+  )
+  if (prize > 0) {
+    const key = `prize:${season.id}`
+    if (!db.prepare('SELECT id FROM journal_entries WHERE idempotency_key = ?').get(key)) {
+      const entryId = randomUUID()
+      db.prepare(`INSERT INTO journal_entries (id, career_id, posted_on, memo, idempotency_key) VALUES (?, ?, ?, ?, ?)`).run(
+        entryId,
+        career.id,
+        career.currentDay,
+        `Championship prize for ${season.label}`,
+        key,
+      )
+      db.prepare(`INSERT INTO journal_lines (id, entry_id, account_id, debit_cents, credit_cents) VALUES (?, ?, ?, ?, ?)`).run(
+        randomUUID(),
+        entryId,
+        accountId(db, career.id, 'team_cash'),
+        prize,
+        0,
+      )
+      db.prepare(`INSERT INTO journal_lines (id, entry_id, account_id, debit_cents, credit_cents) VALUES (?, ?, ?, ?, ?)`).run(
+        randomUUID(),
+        entryId,
+        accountId(db, career.id, 'prize_income'),
+        0,
+        prize,
+      )
+    }
+    db.prepare(
+      `UPDATE scheduled_payments SET status = 'scheduled', due_on = ?
+       WHERE career_id = ? AND kind = 'championship_bonus' AND status = 'contingent'`,
+    ).run(career.currentDay, career.id)
+    settleDueUnlocked(db, career.id)
+  }
+  const roster = listPeople(db, career.id)
+    .filter((person) => person.starterSlot !== null)
+    .map((person) => person.displayName)
+    .join(', ')
+  db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+    randomUUID(),
+    career.id,
+    `Simulated champion: ${winner.name}. Roster snapshot: ${roster || 'none recorded'}. This is a career simulation, not an official RLCS or CRL result.`,
+    career.currentDay,
+    'in_universe_generated',
+  )
+}
+
+export function rolloverSeason(db: DatabaseSync, careerId: string): SeasonRecord {
+  const career = getCareer(db, careerId)
+  if (!career) throw new Error('Career was not found.')
+  const season = listSeasons(db, careerId).find((item) => item.status === 'active')
+  if (!season || season.stage !== 'finished') throw new Error('The current season is still in progress.')
+  const standings = listStandings(db, careerId)
+  const insertHistory = db.prepare(
+    `INSERT INTO standing_history (
+      id, career_id, season_id, season_number, team_id, team_name, played, wins, draws, losses, goals_for, goals_against, points
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+  for (const row of standings) {
+    insertHistory.run(
+      randomUUID(),
+      careerId,
+      season.id,
+      season.number,
+      row.teamId,
+      row.teamName,
+      row.played,
+      row.wins,
+      row.draws,
+      row.losses,
+      row.goalsFor,
+      row.goalsAgainst,
+      row.points,
+    )
+  }
+  db.prepare(
+    `UPDATE standings
+     SET played = 0, wins = 0, draws = 0, losses = 0, goals_for = 0, goals_against = 0, points = 0
+     WHERE career_id = ?`,
+  ).run(careerId)
+  db.prepare(`UPDATE seasons SET status = 'completed' WHERE id = ?`).run(season.id)
+  const nextId = ensureSeason(db, careerId)
+  const opponents = listFixtures(db, careerId).filter(
+    (fixture) => fixture.round === 'group' && (fixture.homeTeamId === null || fixture.homeTeamId === career.teamId),
+  )
+  const seen = new Set<string>()
+  let day = addDays(career.currentDay, 3)
+  for (const fixture of opponents) {
+    if (seen.has(fixture.opponentTeamId) || fixture.opponentTeamId === career.teamId) continue
+    seen.add(fixture.opponentTeamId)
+    scheduleMatch(db, career, career.teamId, career.teamName, fixture.opponentTeamId, fixture.opponentName, 'group', day)
+    day = addDays(day, 3)
+  }
+  db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
+    randomUUID(),
+    careerId,
+    `Season ${season.number} was archived. Season ${season.number + 1} has a new simulated schedule. Contracts, cash, and the saved roster were kept.`,
+    career.currentDay,
+    'in_universe_generated',
+  )
+  const created = listSeasons(db, careerId).find((item) => item.id === nextId)
+  if (!created) throw new Error('The next season was not saved.')
+  return created
+}
+
 function repairFinanceAccounts(db: DatabaseSync): void {
   const careers = db.prepare('SELECT id FROM careers').all() as Array<{ id: string }>
   const insert = db.prepare('INSERT INTO accounts (id, career_id, kind, name) VALUES (?, ?, ?, ?)')
@@ -943,7 +1466,19 @@ function repairFinanceAccounts(db: DatabaseSync): void {
     )
     if (!kinds.has('staff_cash')) insert.run(randomUUID(), career.id, 'staff_cash', 'Staff bank')
     if (!kinds.has('transfer_expense')) insert.run(randomUUID(), career.id, 'transfer_expense', 'Transfer and fee expense')
+    if (!kinds.has('prize_income')) insert.run(randomUUID(), career.id, 'prize_income', 'Championship prize income')
+    ensureSeason(db, career.id)
   }
+  const people = db.prepare('SELECT id, career_id, display_name, kind FROM people').all() as Array<{
+    id: string
+    career_id: string
+    display_name: string
+    kind: string
+  }>
+  for (const person of people) {
+    ensurePersonAccount(db, person.career_id, person.id, person.display_name, person.kind)
+  }
+  redirectMispostedWages(db)
 }
 
 export function ensureCompetition(
@@ -979,22 +1514,24 @@ export function ensureCompetition(
   }
 }
 
-function applyResult(
+function recordMatch(
   db: DatabaseSync,
-  career: CareerRecord,
-  opponentId: string,
-  opponentName: string,
-  yourScore: number,
-  opponentScore: number,
+  careerId: string,
+  homeId: string,
+  homeName: string,
+  awayId: string,
+  awayName: string,
+  homeScore: number,
+  awayScore: number,
 ): void {
   const bump = (teamId: string, teamName: string, goalsFor: number, goalsAgainst: number) => {
-    const existing = db.prepare('SELECT id FROM standings WHERE career_id = ? AND team_id = ?').get(career.id, teamId)
+    const existing = db.prepare('SELECT id FROM standings WHERE career_id = ? AND team_id = ?').get(careerId, teamId)
     if (!existing) {
       db.prepare(
         `INSERT INTO standings (
           id, career_id, team_id, team_name, played, wins, draws, losses, goals_for, goals_against, points, provenance
         ) VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 'career_simulated')`,
-      ).run(randomUUID(), career.id, teamId, teamName)
+      ).run(randomUUID(), careerId, teamId, teamName)
     }
     const win = goalsFor > goalsAgainst ? 1 : 0
     const draw = goalsFor === goalsAgainst ? 1 : 0
@@ -1005,10 +1542,10 @@ function applyResult(
        SET played = played + 1, wins = wins + ?, draws = draws + ?, losses = losses + ?,
            goals_for = goals_for + ?, goals_against = goals_against + ?, points = points + ?
        WHERE career_id = ? AND team_id = ?`,
-    ).run(win, draw, loss, goalsFor, goalsAgainst, points, career.id, teamId)
+    ).run(win, draw, loss, goalsFor, goalsAgainst, points, careerId, teamId)
   }
-  bump(career.teamId, career.teamName, yourScore, opponentScore)
-  bump(opponentId, opponentName, opponentScore, yourScore)
+  bump(homeId, homeName, homeScore, awayScore)
+  bump(awayId, awayName, awayScore, homeScore)
 }
 
 function wholeCents(value: number, label: string): void {
@@ -1533,11 +2070,14 @@ function settleDueUnlocked(db: DatabaseSync, careerId: string): void {
       `${payment.kind.replaceAll('_', ' ')} for ${payment.display_name}`,
       key,
     )
-    const destination = payment.kind === 'transfer_installment' ? 'transfer_expense' : payment.person_kind === 'staff' ? 'staff_cash' : 'player_cash'
+    const destination =
+      payment.kind === 'transfer_installment'
+        ? accountId(db, careerId, 'transfer_expense')
+        : ensurePersonAccount(db, careerId, payment.person_id, payment.display_name, payment.person_kind)
     db.prepare(`INSERT INTO journal_lines (id, entry_id, account_id, debit_cents, credit_cents) VALUES (?, ?, ?, ?, ?)`).run(
       randomUUID(),
       entryId,
-      accountId(db, careerId, destination),
+      destination,
       payment.amount_cents,
       0,
     )

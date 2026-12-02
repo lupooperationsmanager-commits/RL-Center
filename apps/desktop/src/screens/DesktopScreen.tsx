@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ROLE_LABEL, canSpendClubMoney, formatMoney } from '@rl-center/domain'
-import type { BoardDecision, Career, Finance, Fixture, Notice, PaymentRecord, Person, StandingRecord } from '../api'
+import type { BoardDecision, Career, Finance, Fixture, Notice, PaymentRecord, Person, SeasonRecord, StandingHistoryRecord, StandingRecord, TrophyRecord } from '../api'
 import { api } from '../api'
 import { DESKTOP_APPS, crlMarkUrl, rlcsMarkUrl, wallpaperUrl, type DesktopAppId } from '../branding'
 import { formatCareerDay } from '../format'
@@ -25,6 +25,9 @@ export function DesktopScreen({
   const [notices, setNotices] = useState<Notice[]>([])
   const [payments, setPayments] = useState<PaymentRecord[]>([])
   const [standings, setStandings] = useState<StandingRecord[]>([])
+  const [seasons, setSeasons] = useState<SeasonRecord[]>([])
+  const [trophies, setTrophies] = useState<TrophyRecord[]>([])
+  const [history, setHistory] = useState<StandingHistoryRecord[]>([])
   const [decisions, setDecisions] = useState<BoardDecision[]>([])
   const [profileId, setProfileId] = useState<string | null>(null)
   const [appId, setAppId] = useState<DesktopAppId | null>(initialApp)
@@ -32,7 +35,7 @@ export function DesktopScreen({
   const [error, setError] = useState<string | null>(null)
 
   async function reload() {
-    const [nextCareer, nextFinance, nextPeople, nextFixtures, nextNotices, nextPayments, nextStandings, nextDecisions] = await Promise.all([
+    const [nextCareer, nextFinance, nextPeople, nextFixtures, nextNotices, nextPayments, nextStandings, nextSeasons, nextTrophies, nextHistory, nextDecisions] = await Promise.all([
       api().getCareer(careerId),
       api().getFinance(careerId),
       api().listPeople(careerId),
@@ -40,6 +43,9 @@ export function DesktopScreen({
       api().listNotices(careerId),
       api().listPayments(careerId),
       api().listStandings(careerId),
+      api().listSeasons(careerId),
+      api().listTrophies(careerId),
+      api().listHistory(careerId),
       api().listDecisions(careerId),
     ])
     setCareer(nextCareer)
@@ -49,12 +55,15 @@ export function DesktopScreen({
     setNotices(nextNotices)
     setPayments(nextPayments)
     setStandings(nextStandings)
+    setSeasons(nextSeasons)
+    setTrophies(nextTrophies)
+    setHistory(nextHistory)
     setDecisions(nextDecisions)
   }
 
   useEffect(() => {
     void reload().catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Career could not be opened.'))
-  }, [careerId])
+  }, [careerId, initialApp])
 
   useEffect(() => {
     setAppId(initialApp)
@@ -78,8 +87,11 @@ export function DesktopScreen({
   })
 
   const teamCash = finance?.accounts.find((account) => account.kind === 'team_cash')?.balanceCents ?? 0
-  const playerCash = finance?.accounts.find((account) => account.kind === 'player_cash')?.balanceCents ?? 0
-  const nextFixture = fixtures.find((fixture) => fixture.status === 'scheduled') ?? fixtures[0] ?? null
+  const nextFixture =
+    fixtures.find((fixture) => fixture.status === 'scheduled' && involvesCareer(fixture, career?.teamId)) ??
+    fixtures.find((fixture) => fixture.status === 'scheduled') ??
+    fixtures[0] ??
+    null
   const profile = people.find((person) => person.id === profileId) ?? null
   const you = people.find((person) => person.kind === 'created') ?? null
   const leagueMark = career?.league === 'CRL' ? crlMarkUrl : rlcsMarkUrl
@@ -166,8 +178,16 @@ export function DesktopScreen({
               fixture={nextFixture}
               notices={notices}
               standings={standings}
+              seasons={seasons}
+              trophies={trophies}
+              history={history}
               onAdvance={() => void advance()}
               onSimulate={() => void simulate()}
+              onRollover={async () => {
+                await api().rolloverSeason(career.id)
+                await reload()
+                setNotice('The finished season was archived and the next simulated season is on the calendar.')
+              }}
             />
           ) : null}
           {appId === 'squad' && profile && career ? (
@@ -176,8 +196,8 @@ export function DesktopScreen({
           {appId === 'squad' && !profile ? (
             <SquadApp career={career} people={people} fixture={nextFixture} onOpen={setProfileId} onChanged={() => void reload()} />
           ) : null}
-          {appId === 'news' ? <NewsApp notices={notices} /> : null}
-          {appId === 'chats' ? <ChatsApp /> : null}
+          {appId === 'news' ? <NewsApp notices={notices} trophies={trophies} /> : null}
+          {appId === 'chats' ? <ChatsApp notices={notices} people={people} /> : null}
           {appId === 'board' ? (
             <BoardApp
               career={career}
@@ -189,9 +209,7 @@ export function DesktopScreen({
               }}
             />
           ) : null}
-          {appId === 'bank' ? (
-            <BankApp career={career} finance={finance} teamCash={teamCash} playerCash={playerCash} payments={payments} />
-          ) : null}
+          {appId === 'bank' ? <BankApp career={career} finance={finance} teamCash={teamCash} payments={payments} /> : null}
           {appId === 'setup' ? <SetupScreen userData={userData} onBack={() => setAppId(null)} /> : null}
         </div>
       ) : null}
@@ -241,6 +259,11 @@ export function DesktopScreen({
   )
 }
 
+function involvesCareer(fixture: Fixture, teamId: string | undefined): boolean {
+  if (!teamId) return true
+  return fixture.homeTeamId == null || fixture.homeTeamId === teamId || fixture.opponentTeamId === teamId
+}
+
 function addLocal(iso: string, days: number): string {
   const [year, month, day] = iso.split('-').map(Number)
   const date = new Date(Date.UTC(year, month - 1, day))
@@ -256,8 +279,12 @@ function HomeApp({
   fixture,
   notices,
   standings,
+  seasons,
+  trophies,
+  history,
   onAdvance,
   onSimulate,
+  onRollover,
 }: {
   career: Career
   days: string[]
@@ -266,10 +293,17 @@ function HomeApp({
   fixture: Fixture | null
   notices: Notice[]
   standings: StandingRecord[]
+  seasons: SeasonRecord[]
+  trophies: TrophyRecord[]
+  history: StandingHistoryRecord[]
   onAdvance: () => void
   onSimulate: () => void
+  onRollover: () => Promise<void>
 }) {
   const scorers = [...people].sort((left, right) => right.goals - left.goals).slice(0, 3)
+  const starters = people.filter((person) => person.starterSlot !== null && person.kind !== 'staff').sort((left, right) => (left.starterSlot ?? 0) - (right.starterSlot ?? 0))
+  const active = seasons.find((season) => season.status === 'active')
+  const [rolloverError, setRolloverError] = useState<string | null>(null)
   return (
     <div className="grid-2">
       <section className="panel">
@@ -280,6 +314,15 @@ function HomeApp({
               {formatCareerDay(fixture.matchDay)} · {fixture.opponentName}
             </p>
             <p>{fixture.status === 'scheduled' ? 'Scheduled. Not played.' : `Simulated ${fixture.yourScore}-${fixture.opponentScore}. Not a live Rocket League match.`}</p>
+            <p className="money-note">{fixture.round === 'group' || !fixture.round ? 'Regular season' : fixture.round === 'semi' ? 'Semifinal' : fixture.round === 'final' ? 'Grand final' : fixture.round} · customizable career simulation</p>
+            <div className="slot-row">
+              {starters.map((person) => (
+                <div key={person.id} className="roster-person">
+                  <Portrait name={person.displayName} src={person.portraitDataUrl} size={64} />
+                  <span>{person.displayName}</span>
+                </div>
+              ))}
+            </div>
             {fixture.opponentPlayers && fixture.opponentPlayers.length > 0 ? (
               <p className="money-note">Snapshot roster: {fixture.opponentPlayers.join(', ')}. Not a confirmed match-day lineup.</p>
             ) : (
@@ -310,6 +353,8 @@ function HomeApp({
       </section>
       <section className="panel">
         <h2>{career.teamName}</h2>
+        {trophies.length > 0 ? <p>Champion: {trophies[trophies.length - 1]?.teamName}.</p> : null}
+        {seasons.some((season) => season.number === 2) ? <p>Season 2 is on the calendar. Season 1 stays in the archive.</p> : null}
         <p>
           {career.event} · {career.region}
         </p>
@@ -325,6 +370,32 @@ function HomeApp({
             </span>
           </div>
         ))}
+        <h3>{active ? `Season ${active.number}` : 'Season'}</h3>
+        <p className="money-note">{active?.label ?? 'No season is saved.'} {active?.stage === 'finished' ? `Champion: ${active.championName}.` : 'In progress.'}</p>
+        {active?.stage === 'finished' ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setRolloverError(null)
+              void onRollover().catch((caught: unknown) => setRolloverError(caught instanceof Error ? caught.message : 'The next season was not created.'))
+            }}
+          >
+            Start season {(active.number ?? 1) + 1}
+          </button>
+        ) : null}
+        {rolloverError ? <p className="error">{rolloverError}</p> : null}
+        <h3>Trophy cabinet</h3>
+        {trophies.length === 0 ? <p>No title is saved for this career.</p> : null}
+        {trophies.map((trophy) => (
+          <div className="roster-person" key={trophy.id}>
+            <span>{trophy.teamName}</span>
+            <span>
+              {trophy.competition} · {formatMoney(trophy.prizeCents)}
+            </span>
+          </div>
+        ))}
+        {history.length > 0 ? <p className="money-note">Previous season tables stay saved and are not replaced by a later roster.</p> : null}
         <h3>Standings</h3>
         <p className="money-note">Career simulation. Not an official league table.</p>
         {standings.length === 0 ? <p>No table is saved for this snapshot.</p> : null}
@@ -343,11 +414,17 @@ function HomeApp({
   )
 }
 
-function NewsApp({ notices }: { notices: Notice[] }) {
+function NewsApp({ notices, trophies }: { notices: Notice[]; trophies: TrophyRecord[] }) {
   return (
     <section className="panel">
       <h2>Twitter / News Feed</h2>
-      {notices.length === 0 ? <p>No posts.</p> : null}
+      {trophies.map((trophy) => (
+        <article key={trophy.id} className="roster-person">
+          <span>Simulated championship: {trophy.teamName} won {trophy.competition}.</span>
+          <span>In-career simulation</span>
+        </article>
+      ))}
+      {notices.length === 0 && trophies.length === 0 ? <p>No posts.</p> : null}
       {notices.map((item) => (
         <article key={item.id} className="roster-person">
           <span>{item.body}</span>
@@ -359,12 +436,21 @@ function NewsApp({ notices }: { notices: Notice[] }) {
   )
 }
 
-function ChatsApp() {
+function ChatsApp({ notices, people }: { notices: Notice[]; people: Person[] }) {
+  const speaker = people.find((person) => person.starterSlot === 0) ?? people[0]
+  const latest = notices.find((item) => item.kind === 'in_universe_generated')
   return (
     <section className="panel">
       <h2>Team Chats</h2>
-      <p>No messages.</p>
-      <p className="money-note">The CEO is an AI character and cannot be signed in as a person.</p>
+      {speaker && latest ? (
+        <article className="roster-person">
+          <span>{speaker.displayName}</span>
+          <span>Simulated reaction: {latest.body}</span>
+        </article>
+      ) : (
+        <p>The locker room is quiet. A contract, result, or championship will show up here as a simulated message.</p>
+      )}
+      <p className="money-note">The CEO is an AI character and cannot be signed in as a person. Chat lines are generated inside this career.</p>
     </section>
   )
 }
@@ -430,16 +516,18 @@ function BankApp({
   career,
   finance,
   teamCash,
-  playerCash,
   payments,
 }: {
   career: Career
   finance: Finance | null
   teamCash: number
-  playerCash: number
   payments: PaymentRecord[]
 }) {
-  const staff = finance?.accounts.find((account) => account.kind === 'staff_cash')?.balanceCents ?? 0
+  const personal = (finance?.accounts ?? []).filter((account) => account.personId).slice().sort((left, right) => right.balanceCents - left.balanceCents)
+  const misplaced = (finance?.accounts ?? []).filter(
+    (account) => !account.personId && (account.kind === 'player_cash' || account.kind === 'staff_cash') && account.balanceCents !== 0,
+  )
+  const prize = finance?.accounts.find((account) => account.kind === 'prize_income')?.balanceCents ?? 0
   const scheduled = payments.filter((payment) => payment.status === 'scheduled').reduce((sum, payment) => sum + payment.amountCents, 0)
   return (
     <section className="panel">
@@ -448,14 +536,24 @@ function BankApp({
         <span>Team bank</span>
         <span>{formatMoney(teamCash)}</span>
       </div>
-      <div className="account-row">
-        <span>{career.characterName} personal bank</span>
-        <span>{formatMoney(playerCash)}</span>
-      </div>
-      <div className="account-row">
-        <span>Staff bank</span>
-        <span>{formatMoney(staff)}</span>
-      </div>
+      {personal.map((account) => (
+        <div className="account-row" key={account.id}>
+          <span>{account.name}</span>
+          <span>{formatMoney(account.balanceCents)}</span>
+        </div>
+      ))}
+      {misplaced.map((account) => (
+        <div className="account-row" key={account.id}>
+          <span>{account.name}</span>
+          <span>{formatMoney(account.balanceCents)}</span>
+        </div>
+      ))}
+      {prize !== 0 ? (
+        <div className="account-row">
+          <span>Championship prize income</span>
+          <span>{formatMoney(prize)}</span>
+        </div>
+      ) : null}
       <div className="account-row">
         <span>Transfer budget</span>
         <span>{formatMoney(career.transferBudgetCents)}</span>
@@ -464,7 +562,7 @@ function BankApp({
         <span>Scheduled commitments</span>
         <span>{formatMoney(scheduled)}</span>
       </div>
-      <p className="money-note">Budget is not cash. Scheduled payments leave the club bank only on their due date, and only once.</p>
+      <p className="money-note">Budget is not cash. A salary is credited to the contracted person, linked by that person's saved id. It is not credited to whoever is controlling the career.</p>
       <h3>Scheduled and completed</h3>
       {payments.length === 0 ? <p>No contract payments are saved.</p> : null}
       {payments.map((payment) => (

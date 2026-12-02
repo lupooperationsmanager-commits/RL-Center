@@ -15,7 +15,10 @@ import {
   listBoardDecisions,
   listContracts,
   listPayments,
+  listSeasons,
+  listStandingHistory,
   listStandings,
+  listTrophies,
   offerContract,
   releaseContract,
   renewContract,
@@ -29,6 +32,7 @@ import {
   listPeople,
   openDatabase,
   renameCareer,
+  rolloverSeason,
   setPersonOvr,
   setPortraitPath,
   setSetting,
@@ -187,6 +191,7 @@ async function captureScreens(win: BrowserWindow, directory: string): Promise<vo
     await shot('07-home.png')
     await win.webContents.executeJavaScript(`window.__rlCenterTest.openBankDemo()`)
     await waitForText('Signing bonus')
+    await waitForText('zen personal bank')
     await waitForText('Completed')
     await settle()
     await shot('08-bank.png')
@@ -202,6 +207,11 @@ async function captureScreens(win: BrowserWindow, directory: string): Promise<vo
     await waitForText('Monthly salary')
     await settle()
     await shot('10-contract.png')
+    await win.webContents.executeJavaScript(`window.__rlCenterTest.finishSeason()`)
+    await waitForText('Champion')
+    await waitForText('Season 2')
+    await settle()
+    await shot('11-champion.png')
     app.exit(0)
   } catch (error) {
     console.error(error)
@@ -340,6 +350,22 @@ app.whenReady().then(() => {
     if (typeof id !== 'string') throw new Error('Career was not found.')
     peopleFor(id)
     return listStandings(db, id)
+  })
+  ipcMain.handle('seasons:list', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    return listSeasons(db, id)
+  })
+  ipcMain.handle('trophies:list', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    return listTrophies(db, id)
+  })
+  ipcMain.handle('history:list', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    return listStandingHistory(db, id)
+  })
+  ipcMain.handle('seasons:rollover', (_event, id: string) => {
+    if (typeof id !== 'string') throw new Error('Career was not found.')
+    return rolloverSeason(db, id)
   })
   ipcMain.handle('board:list', (_event, id: string) => {
     if (typeof id !== 'string') throw new Error('Career was not found.')

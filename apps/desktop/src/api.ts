@@ -67,10 +67,40 @@ export type Fixture = {
   matchDay: string
   opponentName: string
   opponentTeamId: string
+  homeTeamId: string | null
+  homeTeamName: string | null
+  round: string
   status: 'scheduled' | 'simulated'
   yourScore: number | null
   opponentScore: number | null
   opponentPlayers?: string[]
+}
+
+export type SeasonRecord = {
+  id: string
+  number: number
+  label: string
+  stage: string
+  status: string
+  championTeamId: string | null
+  championName: string | null
+  prizeCents: number
+}
+
+export type TrophyRecord = {
+  id: string
+  seasonId: string
+  competition: string
+  teamId: string
+  teamName: string
+  wonOn: string
+  prizeCents: number
+  provenance: string
+}
+
+export type StandingHistoryRecord = StandingRecord & {
+  seasonId: string
+  seasonNumber: number
 }
 
 export type ContractTerms = {
@@ -144,7 +174,7 @@ export type Notice = {
 }
 
 export type Finance = {
-  accounts: Array<{ id: string; kind: string; name: string; balanceCents: number }>
+  accounts: Array<{ id: string; kind: string; name: string; personId?: string | null; balanceCents: number }>
   lines: Array<{
     entryId: string
     postedOn: string
@@ -203,6 +233,10 @@ export type RlCenterApi = {
   hireStaff: (careerId: string, name: string) => Promise<Person>
   listPayments: (id: string) => Promise<PaymentRecord[]>
   listStandings: (id: string) => Promise<StandingRecord[]>
+  listSeasons: (id: string) => Promise<SeasonRecord[]>
+  listTrophies: (id: string) => Promise<TrophyRecord[]>
+  listHistory: (id: string) => Promise<StandingHistoryRecord[]>
+  rolloverSeason: (id: string) => Promise<SeasonRecord>
   listDecisions: (id: string) => Promise<BoardDecision[]>
   askCeo: (id: string, kind: 'budget' | 'cash_injection', amountCents: number) => Promise<BoardDecision>
   getSettings: () => Promise<{ launcher: string }>
@@ -216,6 +250,7 @@ export type TestHook = {
   openCareer: (careerId: string) => void
   openApp: (app: string) => void
   openBankDemo: () => Promise<void>
+  finishSeason: () => Promise<void>
 }
 
 declare global {
