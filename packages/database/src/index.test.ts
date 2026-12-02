@@ -8,7 +8,11 @@ import {
   accountBalances,
   advanceCareerDay,
   askCeo,
+  assignEditorPlayer,
   createCareer,
+  createCareerFromEditor,
+  createEditorClub,
+  createEditorPlayer,
   deleteCareer,
   developStarters,
   ensureSquad,
@@ -18,6 +22,9 @@ import {
   journalLines,
   ledgerBalances,
   listCareers,
+  listEditorClubs,
+  listEditorPlayers,
+  listFixtures,
   listContracts,
   listPayments,
   listPeople,
@@ -26,6 +33,8 @@ import {
   listStandings,
   listTrophies,
   offerContract,
+  replaceEditorClub,
+  updateEditorPlayer,
   openDatabase,
   requestOwnContract,
   respondToContract,
@@ -416,6 +425,112 @@ describe('careers and ledger', () => {
     expect(lowered.potential).toBeGreaterThan(60)
     developStarters(db, career.id)
     expect(listPeople(db, career.id).find((person) => person.id === starter.id)?.ovr).toBe(61)
+  })
+
+  it('keeps a new club beside the old one and carries a custom player into a career', () => {
+    const db = tempDb()
+    const funds = {
+      region: 'EU',
+      league: 'RLCS',
+      sheet: '2027 RLCS Kickoff',
+      cashCents: 300_000_000,
+      worthCents: 450_000_000,
+    }
+    const first = createEditorClub(db, { ...funds, name: 'Harbor', abbreviation: 'HBR' })
+    const second = createEditorClub(db, { ...funds, name: 'Northline', abbreviation: 'NL' })
+    expect(listEditorClubs(db).filter((club) => club.status === 'active')).toHaveLength(2)
+    const player = createEditorPlayer(db, {
+      clubId: second.id,
+      displayName: 'Kite',
+      country: 'France',
+      ovr: 88,
+      potential: 94,
+      playstyle: 'striker',
+      availability: 'active',
+    })
+    expect(player.attributes.shooting_accuracy).toBeGreaterThan(0)
+    expect(player.ratingProvenance).toBe('user_selected')
+    const moved = assignEditorPlayer(db, player.id, first.id)
+    expect(moved.clubId).toBe(first.id)
+    expect(listEditorPlayers(db, second.id)).toHaveLength(0)
+    assignEditorPlayer(db, player.id, second.id)
+    const retired = updateEditorPlayer(db, player.id, {
+      displayName: 'Kite',
+      country: 'France',
+      ovr: 88,
+      potential: 94,
+      playstyle: 'striker',
+      availability: 'retired',
+    })
+    expect(retired.clubId).toBeNull()
+    expect(() => assignEditorPlayer(db, player.id, second.id)).toThrow(/returning/)
+    updateEditorPlayer(db, player.id, {
+      displayName: 'Kite',
+      country: 'France',
+      ovr: 88,
+      potential: 94,
+      playstyle: 'striker',
+      availability: 'returning',
+    })
+    assignEditorPlayer(db, player.id, second.id)
+    const source = {
+      name: 'Gentle Mates',
+      abbreviation: 'GM',
+      region: 'EU',
+      league: 'RLCS',
+      sheet: '2027 RLCS Kickoff',
+      teamId: 'rlcs:gentle-mates',
+    }
+    expect(() => replaceEditorClub(db, source, { ...funds, name: 'Mates Blue', abbreviation: 'MB' }, false)).toThrow(/confirmation/)
+    replaceEditorClub(db, source, { ...funds, name: 'Mates Blue', abbreviation: 'MB' }, true)
+    expect(source.name).toBe('Gentle Mates')
+    expect(listEditorClubs(db).some((club) => club.status === 'archived' && club.name === 'Gentle Mates')).toBe(true)
+    expect(listEditorClubs(db).filter((club) => club.name === 'Northline' && club.status === 'active')).toHaveLength(1)
+    const career = createCareerFromEditor(
+      db,
+      {
+        name: 'Northline save',
+        role: 'general_manager',
+        characterName: 'Lupo',
+        country: 'France',
+        sheet: '2027 RLCS Kickoff',
+        teamId: `editor:${second.id}`,
+        seriesLength: 'shortened',
+        difficulty: 'professional',
+        startingRating: null,
+      },
+      second.id,
+      '2026-12-01T00:00:00.000Z',
+      [{ team: 'Team Vitality', teamId: 'rlcs:team-vitality' }],
+    )
+    expect(getCareer(db, career.id)?.teamName).toBe('Northline')
+    expect(accountBalances(db, career.id).find((row) => row.kind === 'team_cash')?.balanceCents).toBe(300_000_000)
+    const kite = listPeople(db, career.id).find((person) => person.displayName === 'Kite')
+    expect(kite?.ovr).toBe(88)
+    expect(kite?.potential).toBe(94)
+    expect(kite?.starterSlot).toBe(0)
+    expect(() =>
+      createCareerFromEditor(
+        db,
+        {
+          name: 'Second save',
+          role: 'general_manager',
+          characterName: 'Lupo',
+          country: 'France',
+          sheet: '2027 RLCS Kickoff',
+          teamId: `editor:${second.id}`,
+          seriesLength: 'shortened',
+          difficulty: 'professional',
+          startingRating: null,
+        },
+        second.id,
+      ),
+    ).toThrow(/already signed/)
+    const played = simulateNextFixture(db, career.id)
+    const starters = listPeople(db, career.id).filter((person) => person.starterSlot !== null)
+    expect(starters.reduce((sum, person) => sum + person.goals, 0)).toBe(played.yourScore)
+    expect(starters.every((person) => person.shots >= person.goals && person.games === 1)).toBe(true)
+    expect(ledgerBalances(db).debitCents).toBe(ledgerBalances(db).creditCents)
   })
 
   it('stores the launcher setting', () => {

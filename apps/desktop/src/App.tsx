@@ -16,7 +16,7 @@ type Screen =
   | { id: 'menu' }
   | { id: 'create' }
   | { id: 'join' }
-  | { id: 'editor' }
+  | { id: 'editor'; focusClubId?: string }
   | { id: 'setup' }
   | { id: 'signin'; careerId: string }
   | { id: 'desktop'; careerId: string; app: DesktopAppId | null }
@@ -130,6 +130,52 @@ export function App() {
         await refresh()
         setScreen({ id: 'desktop', careerId: career.id, app: 'home' })
       },
+      async openEditorDemo() {
+        const canvas = document.createElement('canvas')
+        canvas.width = 96
+        canvas.height = 96
+        const context = canvas.getContext('2d')
+        if (!context) throw new Error('The portrait canvas is unavailable.')
+        context.fillStyle = '#1d4e89'
+        context.fillRect(0, 0, 96, 96)
+        context.fillStyle = '#f4f7fb'
+        context.font = 'bold 42px sans-serif'
+        context.fillText('KI', 18, 60)
+        const club = await api().createEditorClub({
+          name: 'Northline',
+          abbreviation: 'NL',
+          region: 'EU',
+          league: 'RLCS',
+          sheet: '2027 RLCS Kickoff',
+          cashCents: 300_000_000,
+          worthCents: 450_000_000,
+        })
+        const player = await api().createEditorPlayer({
+          clubId: club.id,
+          displayName: 'Kite',
+          country: 'France',
+          ovr: 88,
+          potential: 94,
+          playstyle: 'striker',
+          availability: 'active',
+        })
+        await api().setEditorPortrait(player.id, canvas.toDataURL('image/png'))
+        setScreen({ id: 'editor', focusClubId: club.id })
+      },
+      async openEditorCareer() {
+        const clubs = await api().listEditorClubs()
+        const club = clubs.find((item) => item.name === 'Northline' && item.status === 'active')
+        if (!club) throw new Error('Northline was not saved.')
+        const career = await api().startEditorCareer(club.id)
+        for (let step = 0; step < 24; step += 1) {
+          const trophies = await api().listTrophies(career.id)
+          if (trophies.length > 0) break
+          await api().simulateFixture(career.id)
+        }
+        await api().rolloverSeason(career.id)
+        await refresh()
+        setScreen({ id: 'desktop', careerId: career.id, app: 'squad' })
+      },
     }
   }, [refresh])
 
@@ -200,8 +246,19 @@ export function App() {
           onDeleted={() => void refresh()}
         />
       ) : null}
-      {screen.id === 'editor' ? (
-        <EditorScreen careers={careers} onBack={() => setScreen({ id: 'menu' })} onChanged={() => void refresh()} />
+      {screen.id === 'editor' && boot ? (
+        <EditorScreen
+          careers={careers}
+          rosters={boot.rosters}
+          focusClubId={screen.focusClubId}
+          onBack={() => setScreen({ id: 'menu' })}
+          onChanged={() => void refresh()}
+          onStartCareer={async (clubId) => {
+            const career = await api().startEditorCareer(clubId)
+            await refresh()
+            setScreen({ id: 'signin', careerId: career.id })
+          }}
+        />
       ) : null}
       {screen.id === 'setup' && boot ? <SetupScreen userData={boot.userData} onBack={() => setScreen({ id: 'menu' })} /> : null}
       {screen.id === 'signin' && selected ? (

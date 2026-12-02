@@ -280,7 +280,7 @@ export function PlayerProfile({
           <p className="crumb">SQUAD / {person.displayName}</p>
           <h2>{person.displayName}</h2>
           <p>
-            {person.kind === 'created' ? 'Created player' : 'Imported roster'} · {PLAYSTYLE_LABEL[style]} ·{' '}
+            {person.kind === 'created' ? 'Created player' : person.ratingProvenance === 'user_selected' ? 'Career editor' : 'Imported roster'} · {PLAYSTYLE_LABEL[style]} ·{' '}
             {person.starterSlot === null ? 'Unassigned' : `Starter ${person.starterSlot + 1}`}
           </p>
           <p className="ovr-line">
@@ -315,11 +315,15 @@ export function PlayerProfile({
             <h3>Shooting accuracy</h3>
             <div className="bar"><span style={{ width: `${person.attributes.shooting_accuracy ?? 0}%` }} /></div>
             <p>{person.attributes.shooting_accuracy ?? 0}</p>
-            <p>Games {person.games} · Goals {person.goals} · Assists {person.assists} · Saves {person.saves}</p>
+            <p>
+              Games {person.games} · Goals {person.goals} · Assists {person.assists} · Saves {person.saves} · Shots {person.shots}
+            </p>
             <p className="money-note">
               {person.kind === 'created'
                 ? `${person.displayName} was created for this career and was not written over an imported roster slot.`
-                : `${person.displayName} was copied from the ${career.sheet} snapshot for ${career.teamName}.`}
+                : person.ratingProvenance === 'user_selected'
+                  ? `${person.displayName} was created in the Career Editor and copied into this save. The source snapshot was not changed.`
+                  : `${person.displayName} was copied from the ${career.sheet} snapshot for ${career.teamName}.`}
             </p>
           </div>
           <div>

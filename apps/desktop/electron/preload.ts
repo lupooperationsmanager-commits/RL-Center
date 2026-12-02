@@ -36,6 +36,18 @@ const api = {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setLauncher: (launcher: string) => ipcRenderer.invoke('settings:launcher', launcher),
   quit: () => ipcRenderer.invoke('app:quit'),
+  listEditorClubs: () => ipcRenderer.invoke('editor:clubs'),
+  listEditorPlayers: () => ipcRenderer.invoke('editor:players'),
+  listEditorNews: () => ipcRenderer.invoke('editor:news'),
+  createEditorClub: (input: unknown) => ipcRenderer.invoke('editor:createClub', input),
+  updateEditorClub: (id: string, input: unknown) => ipcRenderer.invoke('editor:updateClub', id, input),
+  replaceEditorClub: (original: unknown, replacement: unknown, confirmed: boolean) =>
+    ipcRenderer.invoke('editor:replaceClub', original, replacement, confirmed),
+  createEditorPlayer: (input: unknown) => ipcRenderer.invoke('editor:createPlayer', input),
+  updateEditorPlayer: (id: string, input: unknown) => ipcRenderer.invoke('editor:updatePlayer', id, input),
+  assignEditorPlayer: (playerId: string, clubId: string | null) => ipcRenderer.invoke('editor:assign', playerId, clubId),
+  setEditorPortrait: (playerId: string, encoded: string) => ipcRenderer.invoke('editor:portrait', playerId, encoded),
+  startEditorCareer: (clubId: string) => ipcRenderer.invoke('editor:start', clubId),
 }
 
 contextBridge.exposeInMainWorld('rlCenter', api)

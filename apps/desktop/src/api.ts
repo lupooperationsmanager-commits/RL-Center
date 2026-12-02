@@ -58,6 +58,7 @@ export type Person = {
   goals: number
   assists: number
   saves: number
+  shots: number
   attributes: Record<string, number>
 }
 
@@ -242,6 +243,81 @@ export type RlCenterApi = {
   getSettings: () => Promise<{ launcher: string }>
   setLauncher: (launcher: string) => Promise<{ launcher: string }>
   quit: () => Promise<void>
+  listEditorClubs: () => Promise<EditorClub[]>
+  listEditorPlayers: () => Promise<EditorPlayer[]>
+  listEditorNews: () => Promise<EditorNews[]>
+  createEditorClub: (input: EditorClubInput) => Promise<EditorClub>
+  updateEditorClub: (id: string, input: EditorClubInput) => Promise<EditorClub>
+  replaceEditorClub: (original: EditorSourceClub, replacement: EditorClubInput, confirmed: boolean) => Promise<EditorClub>
+  createEditorPlayer: (input: EditorPlayerInput) => Promise<EditorPlayer>
+  updateEditorPlayer: (id: string, input: Omit<EditorPlayerInput, 'clubId'>) => Promise<EditorPlayer>
+  assignEditorPlayer: (playerId: string, clubId: string | null) => Promise<EditorPlayer>
+  setEditorPortrait: (playerId: string, encoded: string) => Promise<EditorPlayer>
+  startEditorCareer: (clubId: string) => Promise<Career>
+}
+
+export type EditorClub = {
+  id: string
+  name: string
+  abbreviation: string
+  region: string
+  league: string
+  sheet: string
+  sourceTeamId: string | null
+  status: 'active' | 'archived'
+  cashCents: number
+  worthCents: number
+}
+
+export type EditorPlayer = {
+  id: string
+  clubId: string | null
+  displayName: string
+  country: string | null
+  ovr: number
+  potential: number
+  playstyle: string
+  attributes: Record<string, number>
+  availability: 'active' | 'free_agent' | 'retired' | 'returning'
+  portraitDataUrl: string | null
+  ratingProvenance: string
+}
+
+export type EditorNews = {
+  id: string
+  headline: string
+  body: string
+  kind: string
+}
+
+export type EditorClubInput = {
+  name: string
+  abbreviation: string
+  region: string
+  league: string
+  sheet: string
+  cashCents: number
+  worthCents: number
+}
+
+export type EditorSourceClub = {
+  name: string
+  abbreviation: string
+  region: string
+  league: string
+  sheet: string
+  teamId: string
+}
+
+export type EditorPlayerInput = {
+  clubId: string | null
+  displayName: string
+  country: string
+  ovr: number
+  potential: number
+  playstyle: string
+  availability: string
+  attributes?: Record<string, number>
 }
 
 export type TestHook = {
@@ -251,6 +327,8 @@ export type TestHook = {
   openApp: (app: string) => void
   openBankDemo: () => Promise<void>
   finishSeason: () => Promise<void>
+  openEditorDemo: () => Promise<void>
+  openEditorCareer: () => Promise<void>
 }
 
 declare global {
