@@ -7,6 +7,9 @@ struct CareerSession {
   std::string token;
   std::string fixtureId;
   std::string playerName;
+  std::string sessionId;
+  std::string opponents[3];
+  std::string teammates[2];
   std::string error;
 };
 

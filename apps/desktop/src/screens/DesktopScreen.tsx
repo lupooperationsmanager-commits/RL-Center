@@ -72,6 +72,10 @@ export function DesktopScreen({
     void reload().catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Career could not be opened.'))
   }, [careerId, initialApp])
 
+  useEffect(() => api().onCareerChanged((id)=>{
+    if (id === careerId) void reload().catch(()=>setError('Reopen this save to refresh the match result.'))
+  }),[careerId])
+
   useEffect(() => {
     setAppId(initialApp)
   }, [initialApp])
@@ -97,7 +101,7 @@ export function DesktopScreen({
   const nextFixture =
     fixtures.find((fixture) => fixture.status === 'scheduled' && involvesCareer(fixture, career?.teamId)) ??
     fixtures.find((fixture) => fixture.status === 'scheduled') ??
-    fixtures[0] ??
+    fixtures[fixtures.length-1] ??
     null
   const profile = people.find((person) => person.id === profileId) ?? null
   const you = people.find((person) => person.kind === 'created') ?? null
@@ -119,7 +123,7 @@ export function DesktopScreen({
     try {
       const result = await api().simulateFixture(careerId)
       await reload()
-      setNotice(`Simulated ${result.yourScore}-${result.opponentScore} against ${result.opponentName}. This was not a live Rocket League match.`)
+      setNotice(resultLabel(result) + ' · ' + (result.homeTeamName || career?.teamName) + ' ' + result.yourScore + '–' + result.opponentScore + ' ' + result.opponentName)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'The match was not simulated.')
     }
@@ -214,7 +218,7 @@ export function DesktopScreen({
           {appId === 'squad' && !profile ? (
             <SquadApp career={career} people={people} fixture={nextFixture} onOpen={setProfileId} onChanged={() => void reload()} />
           ) : null}
-          {appId === 'news' ? <NewsApp events={events} people={people} onOpen={(personId) => { setProfileId(personId); setAppId('squad') }} /> : null}
+          {appId === 'news' ? <NewsApp key={careerId} careerId={careerId} events={events} people={people} onOpen={(personId) => { setProfileId(personId); setAppId('squad') }} /> : null}
           {appId === 'chats' ? (
             <ChatsApp
               career={career}
@@ -265,7 +269,7 @@ export function DesktopScreen({
               <p>
                 {formatCareerDay(nextFixture.matchDay)} vs {nextFixture.opponentName}
                 {nextFixture.status === 'simulated'
-                  ? ` · ${nextFixture.yourScore}-${nextFixture.opponentScore} ${nextFixture.resultSource === 'mock_bridge' ? 'mock bridge' : 'simulated'}`
+                  ? ` · ${nextFixture.yourScore}-${nextFixture.opponentScore} ${resultLabel(nextFixture)}`
                   : ''}
               </p>
             ) : (
@@ -310,6 +314,13 @@ export function DesktopScreen({
       </nav>
       </div>
   )
+}
+
+function resultLabel(f: Fixture) {
+  if (f.resultSource==='rocket_league') return 'Rocket League'
+  if (f.resultSource==='mixed') return 'Mixed series'
+  if (f.resultSource==='mock_bridge') return 'Test only'
+  return 'Simulation'
 }
 
 function involvesCareer(fixture: Fixture, teamId: string | undefined): boolean {
@@ -368,7 +379,7 @@ function HomeApp({
             <p>
               {formatCareerDay(fixture.matchDay)} · {fixture.opponentName}
             </p>
-            <p>{fixture.status === 'scheduled' ? 'Scheduled. Not played.' : `Simulated ${fixture.yourScore}-${fixture.opponentScore}. Not a live Rocket League match.`}</p>
+            <p>{fixture.status === 'scheduled' ? 'Scheduled. Not played.' : resultLabel(fixture) + ' · ' + fixture.yourScore + '–' + fixture.opponentScore}</p>
             <p className="money-note">{fixture.round === 'group' || !fixture.round ? 'Regular season' : fixture.round === 'semi' ? 'Semifinal' : fixture.round === 'final' ? 'Grand final' : fixture.round} · customizable career simulation</p>
             <div className="slot-row">
               {starters.map((person) => (
@@ -489,11 +500,17 @@ function MatchCenter({
   onClose: () => void
   onChanged: () => void
 }) {
-  const [connection, setConnection] = useState<{
-    playReady: boolean
-    probes: Array<{ name: string; status: string; detail: string }>
-    bridge?: { listening: boolean; authenticated: boolean; lastError: string | null }
-  } | null>(null)
+  const [connection, setConnection] = useState<Awaited<ReturnType<ReturnType<typeof api>['connectionStatus']>> | null>(null)
+  const [busy,setBusy] = useState(false)
+  const [update,setUpdate] = useState('')
+  const submit = async (action:()=>Promise<string>)=>{
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try { setUpdate(await action()); setConnection(await api().connectionStatus()) }
+    catch(e) { setError(e instanceof Error ? e.message : 'Please try again.') }
+    finally { setBusy(false) }
+  }
   const [focusId, setFocusId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [planNote, setPlanNote] = useState('The offline match plan has not been read.')
@@ -514,7 +531,7 @@ function MatchCenter({
     void api()
       .matchPlan(career.id)
       .then((plan) => {
-        if (alive) setPlanNote(`${plan.note} RLBot was not started. Skill ${plan.skill || 'unset'}.`)
+        if (alive) setPlanNote(plan.note + (plan.skill ? ' Bot level · ' + plan.skill : ''))
       })
       .catch((caught: unknown) => {
         if (alive) setPlanNote(caught instanceof Error ? caught.message : 'The offline match plan was not prepared.')
@@ -523,7 +540,7 @@ function MatchCenter({
       alive = false
       window.clearInterval(timer)
     }
-  }, [career.id])
+  }, [career.id,fixtures])
   const scheduled =
     fixtures.find((item) => item.status === 'scheduled' && involvesCareer(item, career.teamId)) ??
     fixtures.find((item) => item.status === 'scheduled') ??
@@ -535,12 +552,15 @@ function MatchCenter({
     starters.map((person) => person.morale ?? 70),
   )
   const row = standings.find((item) => item.teamId === career.teamId)
-  const playable = canPlayMatch(career.role)
+  const playable = canPlayMatch(career.role) && !!fixture && involvesCareer(fixture,career.teamId)
+  const pending = connection?.bridge.matchSessionReady
+  const available = playable && fixture?.status==='scheduled' && !pending && !busy && connection?.offline.installed && !connection?.offline.waiting && starters.some(p=>p.kind==='created') && (fixture?.opponentPlayers?.length??0)>=3
+  const last = fixtures.filter(f=>f.status==='simulated' && involvesCareer(f,career.teamId)).at(-1)
   const plugin = connection?.probes.find((probe) => probe.name === 'Career DLL')
   const bridge = connection?.probes.find((probe) => probe.name === 'Local bridge')
   const sessionProbe = connection?.probes.find((probe) => probe.name === 'Match session')
   const source =
-    fixture?.resultSource === 'rocket_league'
+    fixture?.resultSource === 'mixed' ? 'Mixed series · includes simulated games.' : fixture?.resultSource === 'rocket_league'
       ? 'Rocket League result from the authenticated bridge.'
       : fixture?.resultSource === 'mock_bridge'
         ? 'Mock bridge. Not a Rocket League match.'
@@ -557,72 +577,49 @@ function MatchCenter({
       <p className="money-note">{fixture?.round === 'final' ? 'Grand final' : fixture?.round === 'semi' ? 'Semifinal' : 'Regular season'} · {career.event}</p>
       <div className="score-hero">
         <strong>{fixture?.yourScore ?? '–'}</strong>
-        <span>{career.teamName}</span>
+        <span>{fixture?.homeTeamName || career.teamName}</span>
         <strong>{fixture?.opponentScore ?? '–'}</strong>
         <span>{fixture?.opponentName ?? 'Opponent'}</span>
       </div>
-      <p className="connection-pill">
-        {bridge?.detail ?? 'The local bridge has not reported.'}{' '}
-        {connection?.bridge?.authenticated ? 'Plugin authenticated.' : 'Plugin not authenticated.'}{' '}
-        {sessionProbe?.detail ?? 'Match session is not armed.'} RLBot was not started.
-      </p>
+      {fixture && <div className="series-line">
+        <strong>BO{fixture.bestOf}</strong>
+        {fixture.games.map((game,i)=><span key={i} className={game.us>game.them?'won':'lost'}>
+          G{i+1} · {game.us}–{game.them} · {game.source==='simulated'?'SIM':'RL'}
+        </span>)}
+        {fixture.status==='scheduled' && <span>Game {fixture.games.length+1} up next</span>}
+        {focusId && scheduled && <button onClick={()=>{setFocusId(null);setUpdate('')}}>Next fixture →</button>}
+      </div>}
       <p>{source}</p>
-      <p>
-        {starters.map((person) => `${person.displayName} ${person.goals} goals, ${person.shots} shots`).join(' · ')}
-        {' · '}
-        Table {row ? `${row.points} pts from ${row.played} played` : '0 pts'}
-      </p>
-      {connection && !connection.playReady ? <p className="money-note">Play Match stays off. {plugin?.detail}</p> : null}
-      <p className="money-note">{planNote}</p>
+      {last && last.id!==fixture?.id && <p>Last result · {last.opponentName} · {last.yourScore}–{last.opponentScore} · {resultLabel(last)}</p>}
+      {playable && <>
+        <div className="tour-summary">
+          {connection?.bridge.authenticated ? 'Plugin connected' : 'Waiting for plugin'} · {connection?.bridge.phase.replaceAll('_',' ')} · {planNote}
+        </div>
+        <p className="money-note">{connection?.offline.installed ? connection.offline.note : 'Open Setup for the offline 3v3 checklist. You can simulate now.'}</p>
+        {connection && !connection.playReady && <p className="money-note">Play Match stays off. {connection.probes.find(p=>['missing','not_running','unloaded','stopped'].includes(p.status))?.detail ?? plugin?.detail}</p>}
+        <details><summary>Offline controls and kickoff calls</summary>
+          <p>{bridge?.detail} {sessionProbe?.detail}</p>
+          <p>Start practice first, load the plugin and return here. Play Match replaces the running offline game. Finish overtime and wait for the result before leaving.</p>
+          <p>Quick chat bindings are in Rocket League → Settings → Controls → View/Change Bindings. Built-in bots do not obey custom kickoff calls. There is no physical controller remapping here.</p>
+        </details>
+      </>}
       <div className="slot-row">
-        <button
-          type="button"
-          className="primary"
-          data-testid="play-match"
-          disabled={!connection?.playReady}
-          onClick={() => {
-            setError(null)
-            void api().playMatch(career.id).catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Play Match did not start.'))
-          }}
-        >
-          Play Match in Rocket League
-        </button>
-        {fixture?.status === 'scheduled' ? (
-          <button
-            type="button"
-            onClick={() => {
-              setError(null)
-              void api()
-                .simulateFixture(career.id)
-                .then((played) => {
-                  setFocusId(played.id)
-                  onChanged()
-                })
-                .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The match was not simulated.'))
-            }}
-          >
-            Simulate Match
-          </button>
-        ) : null}
-        {playable && fixture?.status === 'scheduled' ? (
-          <button
-            type="button"
-            data-testid="mock-bridge"
-            onClick={() => {
-              setError(null)
-              void api()
-                .runMockBridge(career.id)
-                .then((played) => {
-                  setFocusId(played.id)
-                  onChanged()
-                })
-                .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'The mock bridge did not record a result.'))
-            }}
-          >
-            Run mock bridge test
-          </button>
-        ) : null}
+        {playable && fixture?.status==='scheduled' && <>
+          <button type="button" disabled={!available} onClick={()=>void submit(()=>api().practice(career.id))}>Offline practice</button>
+          <button className="primary" type="button" data-testid="play-match" disabled={!available || !connection?.playReady}
+            onClick={()=>void submit(()=>api().playMatch(career.id,fixture.id))}>Play Match in Rocket League</button>
+        </>}
+        {(pending || connection?.offline.running) && <button type="button" onClick={()=>void submit(()=>api().stopMatch())}>Cancel session</button>}
+        {fixture?.status==='scheduled' && <button type="button" disabled={!!pending || busy}
+          onClick={()=>void submit(async()=>{
+            const played=await api().simulateFixture(career.id)
+            setFocusId(played.id)
+            onChanged()
+            return 'Saved · ' + resultLabel(played)
+          })}>{fixture.games.length ? 'Simulate remaining games' : 'Simulate Match'}</button>}
       </div>
+      {update && <p role="status">{update}</p>}
+      {connection?.bridge.lastError && <p role="alert" className="error">{connection.bridge.lastError}</p>}
       <div className="starter-desk">
         {starters.map((person) => (
           <article key={person.id}>
@@ -643,20 +640,34 @@ function MatchCenter({
   )
 }
 
-function NewsApp({ events, people, onOpen }: { events: CareerEvent[]; people: Person[]; onOpen: (personId: string) => void }) {
+function NewsApp({ careerId, events, people, onOpen }: { careerId: string; events: CareerEvent[]; people: Person[]; onOpen: (personId: string) => void }) {
+  const key = 'feed.v1.' + careerId
+  const [muted,setMuted] = useState<string[]>(()=>{
+    try { const saved=JSON.parse(localStorage.getItem(key)||'[]'); return Array.isArray(saved)?saved:[] } catch {return []}
+  })
+  function toggle(id:string){
+    const next=muted.includes(id)?muted.filter(x=>x!==id):[...muted,id]
+    setMuted(next)
+    localStorage.setItem(key,JSON.stringify(next))
+  }
   return (
     <section className="panel">
       <h2>Twitter / News Feed</h2>
+      <p>Private career feed · Muting stories keeps contracts and match records intact.</p>
+      <div className="slot-row">{muted.map(id=><button key={id} onClick={()=>toggle(id)}>Unmute {people.find(p=>p.id===id)?.displayName || id}</button>)}</div>
       {events.length === 0 ? <p>No simulated stories are saved yet.</p> : null}
       {events.map((event) => {
         const person = people.find((item) => item.id === event.subjectId) ?? null
+        const author=person?.id || event.kind
+        if(muted.includes(author)) return null
         return (
           <article key={event.id} className="news-card">
             <Portrait name={person?.displayName ?? 'RL'} src={person?.portraitDataUrl ?? null} size={48} />
             <div>
               <strong>{event.headline}</strong>
               <p>{event.body}</p>
-              <small>Simulated career story · {event.createdOn}</small>
+              <small>Career story · {event.createdOn}</small>
+              <button className="feed-mute" type="button" onClick={()=>toggle(author)}>Mute {person?.displayName || event.kind}</button>
             </div>
             {person ? (
               <button type="button" onClick={() => onOpen(person.id)}>

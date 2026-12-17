@@ -58,7 +58,14 @@ const api = {
   listEvents: (careerId: string) => ipcRenderer.invoke('news:list', careerId),
   listPersonHistory: (careerId: string, personId: string) => ipcRenderer.invoke('people:history', careerId, personId),
   connectionStatus: () => ipcRenderer.invoke('connection:status'),
-  playMatch: (careerId: string) => ipcRenderer.invoke('bridge:play', careerId),
+  playMatch: (careerId: string, fixtureId:string) => ipcRenderer.invoke('bridge:play', careerId,fixtureId),
+  practice: (careerId:string) => ipcRenderer.invoke('bridge:practice',careerId),
+  stopMatch: () => ipcRenderer.invoke('bridge:stop'),
+  onCareerChanged: (callback: (id:string)=>void) => {
+    const listener = (_event: Electron.IpcRendererEvent,id:string)=>callback(id)
+    ipcRenderer.on('career:changed',listener)
+    return () => { ipcRenderer.removeListener('career:changed',listener) }
+  },
   matchPlan: (careerId: string) => ipcRenderer.invoke('bridge:plan', careerId),
   previewPlugin: () => ipcRenderer.invoke('plugin:preview'),
   installPlugin: () => ipcRenderer.invoke('plugin:install'),

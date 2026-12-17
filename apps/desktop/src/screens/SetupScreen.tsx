@@ -74,7 +74,7 @@ export function SetupScreen({
         <div className="grid-2">
           <section className="panel">
             <h2>Rocket League launcher</h2>
-            <p>The choice is saved. This Linux session does not launch Steam or Epic.</p>
+            <p>Choose your installed launcher for offline play. Simulations work without Rocket League.</p>
             <button type="button" className="option" aria-pressed={launcher === 'steam'} onClick={() => void choose('steam')}>
               Steam
             </button>
@@ -82,7 +82,15 @@ export function SetupScreen({
               Epic Games
             </button>
             <p className="money-note">Saved launcher: {launcher}</p>
-            <p className="money-note">Career files: {userData}</p>
+            <p className="money-note">Career files · {userData}</p>
+            <h3>Offline 3v3 setup</h3>
+            <ol className="setup-steps">
+              <li>Install Rocket League, RLBot v5, BakkesMod and Python 3.12. Run setup-bots.cmd from the RL center folder.</li>
+              <li>Choose the DLL in Optional plugin. Check its location before approving the copy.</li>
+              <li>Use the official offline launch option without EAC. Start BakkesMod and use Match Center → Offline practice.</li>
+              <li>Load the plugin in the BakkesMod console with <code>plugin load rlcenter_career</code>. Wait for authentication, then start your game from Match Center.</li>
+            </ol>
+            <p className="money-note">Never use this setup for online play. Restart with EAC before matchmaking.</p>
             {error ? <p className="error">{error}</p> : null}
           </section>
           <section className="panel">

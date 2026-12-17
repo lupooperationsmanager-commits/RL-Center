@@ -148,6 +148,8 @@ export function startCareerBridge(input: {
       }
       current = socket
       let buffer = ''
+      socket.on('error', () => { if (current === socket) lastError = 'The plugin connection stopped.' })
+      socket.setEncoding('utf8')
       socket.on('data', (chunk) => {
         buffer += chunk.toString('utf8')
         if (buffer.length > 100_000) {
@@ -171,7 +173,8 @@ export function startCareerBridge(input: {
         }
       })
       socket.on('close', () => {
-        if (current === socket) current = null
+        if (current !== socket) return
+        current = null
         authenticated = false
         if (!terminal && armed) lastError = 'The plugin disconnected. The fixture was not changed.'
       })
@@ -224,6 +227,7 @@ export function startCareerBridge(input: {
         stop: () =>
           new Promise((closeResolve) => {
             phase = 'stopped'
+            current?.destroy()
             server.close(() => closeResolve())
           }),
       })

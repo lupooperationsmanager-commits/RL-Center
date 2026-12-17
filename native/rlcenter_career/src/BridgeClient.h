@@ -17,6 +17,7 @@ class BridgeClient {
  public:
   bool start(const std::string& connectionToken);
   void stop();
+  void beginGame(const std::string& id) { gameId_ = id; sequence_ = 0; }
   bool sendMatchStart(const std::string& sessionToken, const std::string& fixtureId);
   bool sendMatchResult(const std::string& sessionToken, const std::string& fixtureId, int yourScore, int opponentScore, const std::vector<PlayerLine>& players);
   bool sendMatchCancel(const std::string& sessionToken, const std::string& fixtureId, const std::string& reason);
@@ -25,6 +26,7 @@ class BridgeClient {
  private:
   bool queueLine(const std::string& line);
   std::string error_;
+  std::string gameId_;
   int sequence_ = 0;
   bool started_ = false;
 };

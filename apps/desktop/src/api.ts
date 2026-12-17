@@ -115,6 +115,8 @@ export type Fixture = {
   opponentScore: number | null
   resultSource?: string | null
   opponentPlayers?: string[]
+  bestOf: number
+  games: {us:number;them:number;source:'rocket_league'|'simulated'}[]
 }
 
 export type SeasonRecord = {
@@ -303,7 +305,10 @@ export type RlCenterApi = {
   replyToChat: (careerId: string, conversationId: string, choice: string) => Promise<Conversation>
   listEvents: (careerId: string) => Promise<CareerEvent[]>
   listPersonHistory: (careerId: string, personId: string) => Promise<PersonHistoryRecord[]>
-  playMatch: (careerId: string) => Promise<{ armed: boolean; launched: false; fixtureId: string; detail: string }>
+  playMatch: (careerId: string,fixtureId:string) => Promise<string>
+  practice: (careerId:string) => Promise<string>
+  stopMatch: () => Promise<string>
+  onCareerChanged: (callback:(id:string)=>void)=>()=>void
   matchPlan: (careerId: string) => Promise<{ launched: false; decalForced: false; skill: string; note: string }>
   previewPlugin: () => Promise<{ fileName: string; source: string; bytes: number; detail: string; destination: string; copiesFiles: false }>
   installPlugin: () => Promise<{ copied: boolean; destination: string; backupPath: string | null; detail: string }>
@@ -311,7 +316,10 @@ export type RlCenterApi = {
     playReady: boolean
     probes: Array<{ name: string; status: string; detail: string }>
     plugin: { built: boolean; copiesFiles: boolean; destination: string; detail: string }
+    offline: {installed:boolean;running:boolean;waiting:boolean;note:string}
     bridge: {
+      fixtureId:string | null
+      careerId:string | null
       listening: boolean
       address: '127.0.0.1'
       port: number

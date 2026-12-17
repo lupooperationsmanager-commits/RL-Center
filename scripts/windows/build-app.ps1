@@ -1,12 +1,11 @@
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-Set-Location $root
-npm run build -w @rl-center/desktop
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$makensis = Get-Command makensis -ErrorAction SilentlyContinue
-if (-not $makensis) {
-  Write-Host 'makensis was not found. The unsigned installer was not compiled.'
-  exit 0
-}
-& $makensis.Source (Join-Path $root 'installer\rl-center.nsi')
+Set-Location (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+npm run build
+if ($LASTEXITCODE) {exit $LASTEXITCODE}
+node scripts/windows/portable.cjs
+if ($LASTEXITCODE) {exit $LASTEXITCODE}
+$nsis = Join-Path $env:ProgramFiles 'NSIS\makensis.exe'
+if (!(Test-Path $nsis)) { $nsis = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NSIS\makensis.exe' }
+if (!(Test-Path $nsis)) { Write-Host 'Portable build is ready. Install NSIS 3 to produce the setup EXE.'; exit 0 }
+& $nsis 'installer\rl-center.nsi'
 exit $LASTEXITCODE
