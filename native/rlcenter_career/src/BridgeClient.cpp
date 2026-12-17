@@ -43,6 +43,16 @@ std::thread g_worker;
 std::atomic<bool> g_running{false};
 SOCKET g_socket = INVALID_SOCKET;
 
+bool sendFull(const std::string& payload) {
+  size_t offset = 0;
+  while (offset < payload.size()) {
+    int sent = ::send(g_socket, payload.data() + offset, static_cast<int>(payload.size() - offset), 0);
+    if (sent <= 0) return false;
+    offset += sent;
+  }
+  return true;
+}
+
 void threadMain(std::string connectionToken) {
   WSADATA data;
   if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return;
@@ -64,7 +74,7 @@ void threadMain(std::string connectionToken) {
     return;
   }
   const std::string hello = "{\"type\":\"hello\",\"protocolVersion\":1,\"token\":\"" + escape(connectionToken) + "\"}\n";
-  ::send(g_socket, hello.data(), static_cast<int>(hello.size()), 0);
+  if (!sendFull(hello)) g_running.store(false);
   char buffer[1024];
   while (g_running.load()) {
     std::vector<std::string> pending;
@@ -75,10 +85,11 @@ void threadMain(std::string connectionToken) {
     }
     for (const std::string& line : pending) {
       const std::string payload = line + "\n";
-      ::send(g_socket, payload.data(), static_cast<int>(payload.size()), 0);
+      if (!sendFull(payload)) { g_running.store(false); break; }
     }
     if (g_socket != INVALID_SOCKET) {
-      ::recv(g_socket, buffer, sizeof(buffer), 0);
+      const int received = ::recv(g_socket, buffer, sizeof(buffer), 0);
+      if (received == 0 || (received < 0 && WSAGetLastError() != WSAETIMEDOUT)) break;
     }
   }
   if (g_socket != INVALID_SOCKET) {
@@ -122,14 +133,14 @@ bool BridgeClient::queueLine(const std::string& line) {
 
 bool BridgeClient::sendMatchStart(const std::string& sessionToken, const std::string& fixtureId) {
   ++sequence_;
-  return queueLine("{\"type\":\"match-start\",\"eventId\":\"" + escape(fixtureId) + ":start\",\"sequence\":" + std::to_string(sequence_) +
+  return queueLine("{\"type\":\"match-start\",\"eventId\":\"" + escape(gameId_) + ":start\",\"sequence\":" + std::to_string(sequence_) +
                     ",\"fixtureId\":\"" + escape(fixtureId) + "\",\"sessionToken\":\"" + escape(sessionToken) + "\"}");
 }
 
 bool BridgeClient::sendMatchResult(const std::string& sessionToken, const std::string& fixtureId, int yourScore, int opponentScore,
                                    const std::vector<PlayerLine>& players) {
   ++sequence_;
-  std::string body = "{\"type\":\"match-result\",\"eventId\":\"" + escape(fixtureId) + ":result\",\"sequence\":" + std::to_string(sequence_) +
+  std::string body = "{\"type\":\"match-result\",\"eventId\":\"" + escape(gameId_) + ":result\",\"sequence\":" + std::to_string(sequence_) +
                      ",\"fixtureId\":\"" + escape(fixtureId) + "\",\"sessionToken\":\"" + escape(sessionToken) + "\",\"yourScore\":" +
                      std::to_string(yourScore) + ",\"opponentScore\":" + std::to_string(opponentScore) + ",\"players\":[";
   for (size_t index = 0; index < players.size(); ++index) {
@@ -144,7 +155,7 @@ bool BridgeClient::sendMatchResult(const std::string& sessionToken, const std::s
 
 bool BridgeClient::sendMatchCancel(const std::string& sessionToken, const std::string& fixtureId, const std::string& reason) {
   ++sequence_;
-  return queueLine("{\"type\":\"match-cancel\",\"eventId\":\"" + escape(fixtureId) + ":cancel\",\"sequence\":" + std::to_string(sequence_) +
+  return queueLine("{\"type\":\"match-cancel\",\"eventId\":\"" + escape(gameId_) + ":cancel\",\"sequence\":" + std::to_string(sequence_) +
                    ",\"fixtureId\":\"" + escape(fixtureId) + "\",\"sessionToken\":\"" + escape(sessionToken) + "\",\"reason\":\"" + escape(reason) +
                    "\"}");
 }

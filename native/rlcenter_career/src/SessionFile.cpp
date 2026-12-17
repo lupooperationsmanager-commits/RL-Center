@@ -49,7 +49,10 @@ CareerSession readCareerSession() {
   session.token = jsonString(document, "token");
   session.fixtureId = jsonString(document, "fixtureId");
   session.playerName = jsonString(document, "playerName");
-  if (session.token.size() < 16 || session.fixtureId.empty() || session.playerName.empty()) {
+  session.sessionId = jsonString(document, "sessionId");
+  for (int i = 0; i < 3; ++i) session.opponents[i] = jsonString(document, "opponent" + std::to_string(i));
+  for (int i = 0; i < 2; ++i) session.teammates[i] = jsonString(document, "mate" + std::to_string(i));
+  if (session.sessionId.empty() || session.token.size() < 16 || session.fixtureId.empty() || session.playerName.empty()) {
     session.token.clear();
     session.error = "The RL center session file is missing the fixture or player. The token was not logged.";
     return session;

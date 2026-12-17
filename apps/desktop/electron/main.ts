@@ -1,3 +1,4 @@
+import { offlineController } from './offline'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -317,11 +318,10 @@ async function captureScreens(win: BrowserWindow, directory: string): Promise<vo
     await waitForText('Play Match stays off')
     await settle()
     await shot('22-match-center.png')
-    await win.webContents.executeJavaScript(`document.querySelector('[data-testid="mock-bridge"]')?.click()`)
-    await waitForText('Not a Rocket League match')
-    await waitForText('3')
+    await win.webContents.executeJavaScript(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Simulate Match')?.click()`)
+    await waitForText('Saved · Simulation')
     await settle()
-    await shot('23-mock-result.png')
+    await shot('23-simulation.png')
     await win.webContents.executeJavaScript(`window.__rlCenterTest.openApp('setup')`)
     await waitForText('Local bridge')
     await waitForText('Electron is listening on 127.0.0.1:27401.')
@@ -342,20 +342,36 @@ app.whenReady().then(() => {
   const db = openDatabase(databaseFile)
   let careerBridge: CareerBridge | null = null
   let bridgeError: string | null = null
+  const sessionPath = process.platform === 'win32' && process.env.APPDATA
+    ? path.join(process.env.APPDATA, 'bakkesmod', 'rlcenter_session.json') : null
+  const clearSession = () => {
+    if (sessionPath && careerBridge) rmSync(sessionPath,{force:true})
+  }
+  const offline = offlineController(repoRoot,userData,(reason)=>{
+    if (careerBridge?.health().matchSessionReady) careerBridge.disarm()
+    clearSession()
+    bridgeError = reason
+  })
+  app.once('before-quit',()=>{ offline.stop(); clearSession() })
   const bridgeReady = process.env.RL_CENTER_SMOKE === '1' ? Promise.resolve() : startCareerBridge({
     port: 27401,
     onTerminal: (event) => {
       try {
         if (!careerBridge) throw new Error('The local bridge is not listening.')
+        bridgeError = null
         acceptPluginEvent(db, event.session.careerId, event.messages, careerBridge.connectionToken(), event.witnessId)
       } catch (error) {
         bridgeError = error instanceof Error ? error.message : 'The bridge event was not saved.'
+      } finally {
+        clearSession()
+        mainWindow?.webContents.send('career:changed',event.session.careerId)
       }
     },
   })
     .then((bridge) => {
       careerBridge = bridge
       activeBridge = bridge
+      clearSession()
       if (process.platform === 'win32' && process.env.APPDATA) {
         const directory = path.join(process.env.APPDATA, 'bakkesmod')
         mkdirSync(directory, { recursive: true })
@@ -392,6 +408,7 @@ app.whenReady().then(() => {
     }
     const root = process.env.APPDATA ?? ''
     const profile = process.env.USERPROFILE ?? ''
+    const running = windowsCommand('tasklist', ['/FI', 'IMAGENAME eq RocketLeague.exe', '/NH']).toLowerCase().includes('rocketleague.exe')
     const steam = existsSync('C:\\Program Files (x86)\\Steam\\steam.exe')
     const epic = existsSync('C:\\Program Files\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe')
     const candidates = [
@@ -401,11 +418,11 @@ app.whenReady().then(() => {
     return {
       launcher,
       launcherInstalled: launcher === 'steam' ? steam : launcher === 'epic' ? epic : steam || epic,
-      rocketLeagueFound: candidates.some((item) => existsSync(item)),
-      rocketLeagueRunning: windowsCommand('tasklist', ['/FI', 'IMAGENAME eq RocketLeague.exe', '/NH']).toLowerCase().includes('rocketleague.exe'),
-      bakkesModFound: existsSync(path.join(root, 'bakkesmod', 'bakkesmod', 'bakkesmod.exe')),
+      rocketLeagueFound: running || candidates.some((item) => existsSync(item)),
+      rocketLeagueRunning: running,
+      bakkesModFound: Boolean(careerBridge?.health().pluginLoaded) || existsSync(path.join(root, 'bakkesmod', 'bakkesmod', 'plugins')),
       pluginDllFound: existsSync(path.join(root, 'bakkesmod', 'bakkesmod', 'plugins', 'rlcenter_career.dll')),
-      rlbotFound: windowsCommand('where.exe', ['rlbot']).toLowerCase().includes('rlbot'),
+      rlbotFound: offline.installed(),
       replayFound: existsSync(path.join(profile, 'Documents', 'My Games', 'Rocket League', 'TAGame', 'Demos')),
     }
   }
@@ -429,7 +446,8 @@ app.whenReady().then(() => {
         replayFound: found.replayFound,
       }),
       plugin: pluginInstallPlan(),
-      bridge: health ?? {
+      offline: offline.status(),
+      bridge: health ? {...health,lastError:bridgeError ?? health.lastError} : {
         listening: false,
         address: '127.0.0.1' as const,
         port: 27401,
@@ -503,7 +521,7 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('careers:create', (_event, input: CreateCareerInput) => {
     const team = findTeam(String(input?.sheet ?? ''), String(input?.teamId ?? ''))
-    const career = createCareer(db, input, team, new Date().toISOString(), peersFor(team.sheet, team.region, team.teamId))
+    const career = createCareer(db, input, team, new Date().toISOString(), peersFor(team.sheet, team.region, team.teamId), {tour:true})
     careerFile(career)
     return career
   })
@@ -657,6 +675,7 @@ app.whenReady().then(() => {
   ipcMain.handle('board:ask', (_event, id: string, kind: 'budget' | 'cash_injection', amountCents: number) => askCeo(db, String(id), kind, Number(amountCents)))
   ipcMain.handle('fixtures:simulate', (_event, id: string) => {
     if (typeof id !== 'string') throw new Error('Career was not found.')
+    if (careerBridge?.health().matchSessionReady) throw new Error('Cancel the armed game in Match Center first.')
     return simulateNextFixture(db, id)
   })
   ipcMain.handle('chats:list', (_event, id: string) => {
@@ -749,7 +768,7 @@ app.whenReady().then(() => {
       .filter((person) => person.starterSlot !== null && person.kind !== 'staff')
       .sort((left, right) => (left.starterSlot ?? 0) - (right.starterSlot ?? 0))
     const human = starters.find((person) => person.kind === 'created')
-    const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled')
+    const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled' && (item.homeTeamId ?? career.teamId) === career.teamId)
     const opponents = seed.entries.find((entry) => entry.sheet === career.sheet && entry.teamId === fixture?.opponentTeamId)?.players ?? []
     if (launcher !== 'steam' && launcher !== 'epic') {
       return { launched: false as const, decalForced: false as const, skill: '', toml: '', note: 'Choose Steam or Epic in Setup before an offline match can be prepared.' }
@@ -779,7 +798,28 @@ app.whenReady().then(() => {
     if (typeof careerId !== 'string') throw new Error('No career was selected.')
     return offlinePlan(careerId)
   })
-  ipcMain.handle('bridge:play', async (_event, careerId: string) => {
+  ipcMain.handle('bridge:stop', async () => {
+    await bridgeReady
+    careerBridge?.disarm()
+    clearSession()
+    offline.stop()
+    bridgeError = null
+    return 'Session cleared. Any unfinished game stays on the schedule.'
+  })
+  ipcMain.handle('bridge:practice',async (_event,careerId:string)=>{
+    await bridgeReady
+    const career = getCareer(db,careerId)
+    if (!career || !canPlayMatch(career.role)) throw new Error('Choose a player career.')
+    if (careerBridge?.health().matchSessionReady) throw new Error('A match is already armed.')
+    const plan = offlinePlan(careerId)
+    if (!plan.toml) throw new Error(plan.note)
+    bridgeError = null
+    // Practice is intentionally distinct from the career roster.
+    const launcher = getSetting(db,'launcher') === 'steam' ? 'steam' : 'epic'
+    const warmup = rlbotMatchPlan({launcher,difficulty:career.difficulty,playerName:'Warmup',teammates:['Blue One','Blue Two'],opponents:['Orange One','Orange Two','Orange Three']})
+    return offline.launch('practice',warmup.toml)
+  })
+  ipcMain.handle('bridge:play', async (_event, careerId: string, expectedId:string) => {
     await bridgeReady
     if (typeof careerId !== 'string') throw new Error('No career was selected.')
     const career = getCareer(db, careerId)
@@ -789,26 +829,30 @@ app.whenReady().then(() => {
     if (!careerBridge) throw new Error('The local bridge is not listening.')
     const plan = offlinePlan(careerId)
     if (!plan.toml) throw new Error(plan.note)
-    const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled')
+    const fixture = listFixtures(db, careerId).find((item) => item.status === 'scheduled' && (item.homeTeamId ?? career.teamId) === career.teamId)
     if (!fixture) throw new Error('No scheduled match is saved.')
     const human = listPeople(db, careerId).find((person) => person.kind === 'created' && person.starterSlot !== null)
     if (!human) throw new Error('The created career player is not in the starting three.')
-    const session = careerBridge.arm({ careerId, fixtureId: fixture.id })
-    const root = process.env.APPDATA
-    if (!root) throw new Error('APPDATA is not set, so the plugin session was not written.')
-    mkdirSync(path.join(root, 'bakkesmod'), { recursive: true })
-    writeFileSync(
-      path.join(root, 'bakkesmod', 'rlcenter_session.json'),
-      JSON.stringify({ token: session.token, sessionId: session.sessionId, fixtureId: session.fixtureId, playerName: human.displayName }),
-    )
-    return {
-      armed: true,
-      launched: false as const,
-      fixtureId: fixture.id,
-      detail: 'The match session is armed. The plugin authenticates before this step. Rocket League and RLBot were not launched by this build.',
+    if (fixture.id !== expectedId) throw new Error('The fixture changed. Reopen Match Center.')
+    if (careerBridge.health().matchSessionReady) throw new Error('A match is already armed.')
+    if (!sessionPath || !offline.installed()) throw new Error('Run setup-bots.cmd and check your RLBot v5 installation.')
+    const rivals = seed.entries.find(e=>e.sheet===career.sheet && e.teamId===fixture.opponentTeamId)!.players
+    const mates = listPeople(db,careerId).filter(p=>p.starterSlot!==null && p.id!==human.id && p.kind!=='staff')
+    const session = careerBridge.arm({careerId,fixtureId:fixture.id})
+    bridgeError = null
+    try {
+      writeFileSync(sessionPath, JSON.stringify({
+        token:session.token, sessionId:session.sessionId,fixtureId:session.fixtureId,playerName:human.displayName,
+        mate0:mates[0].displayName,mate1:mates[1].displayName,opponent0:rivals[0],opponent1:rivals[1],opponent2:rivals[2],
+      }))
+      return offline.launch('play',plan.toml)
+    } catch(error) {
+      careerBridge.disarm()
+      clearSession()
+      throw error
     }
   })
-  ipcMain.handle('bridge:mock', (_event, id: string) => runMockBridge(db, String(id)))
+  if (process.env.RL_CENTER_CAPTURE_DIR) ipcMain.handle('bridge:mock', (_event, id: string) => runMockBridge(db, String(id)))
   ipcMain.handle('preset:get', (_event, careerId: string, personId: string) => getCarPreset(db, String(careerId), String(personId)))
   ipcMain.handle('preset:set', (_event, careerId: string, personId: string, input: unknown) => {
     if (!input || typeof input !== 'object') throw new Error('The preset is missing.')

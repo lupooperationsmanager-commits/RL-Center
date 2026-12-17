@@ -108,6 +108,7 @@ export function reduceBridge(
       continue
     }
     if (message.type === 'match-result') {
+      if (message.yourScore === message.opponentScore) return { status: 'rejected', reason: 'Finish overtime before saving the score.' }
       if (!score(message.yourScore) || !score(message.opponentScore)) return { status: 'rejected', reason: 'The score is not valid.' }
       const stats = linesAreConsistent(message.yourScore, message.players)
       if (stats) return { status: 'rejected', reason: stats }
@@ -262,8 +263,8 @@ export function probeConnections(input: {
         name: 'RLBot',
         status: input.rlbotFound ? 'found' : 'not_checked',
         detail: input.rlbotFound
-          ? 'RLBot was found. It has not been started. Online matchmaking is not used.'
-          : 'RLBot v5 is the offline target and was not found. It was not started.',
+          ? 'The private match helper is installed. A live game still needs RLBot v5.'
+          : 'Install RLBot v5 and run setup-bots.cmd to prepare the optional helper.',
       },
       {
         name: 'Replay folder',
@@ -332,21 +333,27 @@ export function rlbotMatchPlan(input: {
   teammates: string[]
   opponents: string[]
 }): { toml: string; launched: false; decalForced: false; skill: string; note: string } {
+  const names = [input.playerName,...input.teammates,...input.opponents]
+  if (input.teammates.length !== 2 || input.opponents.length !== 3 ||
+      names.some(n => !n.trim() || n !== n.trim() || /[\x00-\x1f\x7f]/.test(n)) ||
+      new Set(names.map(n=>n.toLowerCase())).size !== 6)
+    throw new Error('Offline games need six unique, single-line names.')
   const skill = PSYONIX_SKILL[input.difficulty] ?? 'Rookie'
   const launcher = input.launcher === 'epic' ? 'Epic' : 'Steam'
   const cars = [
-    `[[cars]]\nteam = 0\ntype = "Human"\nname = "${input.playerName.replaceAll('"', '')}"`,
-    ...input.teammates.map((name) => `[[cars]]\nteam = 0\ntype = "Psyonix"\nskill = "${skill}"\nname = "${name.replaceAll('"', '')}"`),
-    ...input.opponents.map((name) => `[[cars]]\nteam = 1\ntype = "Psyonix"\nskill = "${skill}"\nname = "${name.replaceAll('"', '')}"`),
+    `[[cars]]\nteam = 0\ntype = "Human"\nname = ${JSON.stringify(input.playerName)}`,
+    ...input.teammates.map((name) => `[[cars]]\nteam = 0\ntype = "Psyonix"\nskill = "${skill}"\nname = ${JSON.stringify(name)}`),
+    ...input.opponents.map((name) => `[[cars]]\nteam = 1\ntype = "Psyonix"\nskill = "${skill}"\nname = ${JSON.stringify(name)}`),
   ]
   const toml = [
     '#:schema https://rlbot.org/schemas/match.json',
     '[rlbot]',
     `launcher = "${launcher}"`,
-    'auto_start_agents = true',
+    'auto_start_agents = false',
     '',
     '[match]',
     'game_mode = "Soccar"',
+    'enable_state_setting = false',
     'game_map_upk = "Stadium_P"',
     'existing_match_behavior = "Restart"',
     '',
@@ -361,7 +368,7 @@ export function rlbotMatchPlan(input: {
     launched: false,
     decalForced: false,
     skill,
-    note: 'RLBot v5 is still pre-release. This plan was not sent to RLBot, and no team decal was written.',
+    note: 'Offline 3v3 · one human and five built-in bots.',
   }
 }
 

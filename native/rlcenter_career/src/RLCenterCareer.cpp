@@ -1,4 +1,5 @@
 #include "RLCenterCareer.h"
+#include <set>
 
 #include "bakkesmod/wrappers/GameEvent/ServerWrapper.h"
 #include "bakkesmod/wrappers/GameObject/PriWrapper.h"
@@ -23,7 +24,6 @@ void RLCenterCareer::onLoad() {
     phase_ = "connecting";
     logState("The connection thread started. No match is armed yet. The token was not logged.");
   }
-  session_ = readCareerSession();
 
   // StartRound is hooked by bakkesmodorg/AutoReplayUploader. EventMatchEnded and Destroyed
   // are documented on https://bakkesplugins.com/wiki/bakkesmod-sdk/functions/commonly-hooked-functions
@@ -48,7 +48,13 @@ void RLCenterCareer::onUnload() {
 }
 
 void RLCenterCareer::onRoundStart(ServerWrapper caller) {
-  session_ = readCareerSession();
+  if (gameWrapper->IsInOnlineGame() || caller.IsNull()) return;
+  const auto candidate = readCareerSession();
+  // A new round follows each goal. Only send one start per game.
+  if (candidate.loaded && session_.sessionId == candidate.sessionId) return;
+  if (!candidate.loaded) return;
+  session_ = candidate;
+  bridge_.beginGame(session_.sessionId);
   if (!session_.loaded || caller.IsNull()) {
     logState(session_.loaded ? "The match caller was empty." : "No match session is armed. No match event was sent.");
     return;
@@ -64,24 +70,34 @@ void RLCenterCareer::onRoundStart(ServerWrapper caller) {
 }
 
 void RLCenterCareer::onMatchEnded(ServerWrapper caller) {
-  session_ = readCareerSession();
-  if (!session_.loaded || caller.IsNull()) return;
+  if (!matchOpen_ || !session_.loaded || caller.IsNull() || gameWrapper->IsInOnlineGame()) return;
+  const auto active = readCareerSession();
+  if (!active.loaded || active.token != session_.token) { matchOpen_ = false; return; }
   auto players = caller.GetPRIs();
   auto teams = caller.GetTeams();
   int yourScore = 0;
   int opponentScore = 0;
   int yourTeam = -1;
+  const std::string localName = gameWrapper->GetPlayerName().ToString();
+  std::multiset<std::string> rivals, mates;
+  int humans = 0;
   std::vector<PlayerLine> lines;
   for (int index = 0; index < players.Count(); ++index) {
     PriWrapper pri = players.Get(index);
     if (pri.IsNull()) continue;
     const std::string name = pri.GetPlayerName().ToString();
-    if (name == session_.playerName) yourTeam = pri.GetTeamNum();
+    if (pri.GetTeamNum() == 1) rivals.insert(name);
+    if (pri.GetTeamNum() == 0) {
+      if (name == localName || name == session_.playerName) { yourTeam = 0; ++humans; }
+      else mates.insert(name);
+    }
   }
-  if (yourTeam < 0 || teams.Count() < 2) {
+  if (yourTeam != 0 || humans != 1 || teams.Count() < 2 ||
+      rivals != std::multiset<std::string>{session_.opponents[0],session_.opponents[1],session_.opponents[2]} ||
+      mates != std::multiset<std::string>{session_.teammates[0],session_.teammates[1]}) {
     phase_ = "error";
-    bridge_.sendMatchCancel(session_.token, session_.fixtureId, "The saved player was not in the match.");
-    logState("The saved player was not in the match. No score was sent.");
+    bridge_.sendMatchCancel(session_.token, session_.fixtureId, "Roster check failed. Verify the active offline match.");
+    logState("Roster check failed. Verify the active offline match. No score was sent.");
     matchOpen_ = false;
     return;
   }
@@ -92,12 +108,14 @@ void RLCenterCareer::onMatchEnded(ServerWrapper caller) {
     if (pri.IsNull() || pri.GetTeamNum() != yourTeam) continue;
     PlayerLine line;
     line.name = pri.GetPlayerName().ToString();
+    if (line.name == localName) line.name = session_.playerName;
     line.goals = pri.GetMatchGoals();
     line.assists = pri.GetMatchAssists();
     line.saves = pri.GetMatchSaves();
     line.shots = pri.GetMatchShots();
     lines.push_back(line);
   }
+  matchOpen_ = false;
   if (!bridge_.sendMatchResult(session_.token, session_.fixtureId, yourScore, opponentScore, lines)) {
     phase_ = "error";
     logState(bridge_.lastError());

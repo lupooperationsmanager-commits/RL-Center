@@ -54,9 +54,10 @@ export function CreateCareerScreen({
   )
   const team = visible[Math.min(teamIndex, Math.max(visible.length - 1, 0))]
 
+  const eligible = Boolean(team && team.players.length>=3 && inSheet.some(entry=>entry.region===team.region && entry.teamId!==team.teamId && entry.players.length>=3))
   useEffect(() => {
-    if (team && !saveName) setSaveName(team.team)
-  }, [team, saveName])
+    if (team) setSaveName(team.team)
+  }, [team?.teamId,sheet])
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -70,7 +71,7 @@ export function CreateCareerScreen({
         else onBack()
         return
       }
-      if (typing) return
+      if (typing || (target.tagName === 'BUTTON' && event.key === 'Enter')) return
       if (step === 'path' && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
         setPathIndex((index) => (index === 0 ? 1 : 0))
       }
@@ -84,7 +85,7 @@ export function CreateCareerScreen({
         event.preventDefault()
         if (step === 'path') choosePath(pathIndex === 0 ? 'management' : 'player')
         if (step === 'role') chooseManagement((['general_manager', 'head_coach', 'gm_player'] as const)[roleIndex])
-        if (step === 'team' && team) setStep('details')
+        if (step === 'team' && eligible) setStep('details')
       }
     }
     window.addEventListener('keydown', onKey)
@@ -105,8 +106,20 @@ export function CreateCareerScreen({
     setStep('team')
   }
 
+  function underdog() {
+    setSheet('2027 RLCS Kickoff')
+    setRegion('NA')
+    setRole('road_to_champion')
+    setCountry('United States')
+    setRating(68)
+    setSeriesLength('quick')
+    setDifficulty('ultimate')
+    setTeamIndex(0)
+    setStep('team')
+  }
+
   async function startCareer() {
-    if (!team || saving) return
+    if (!team || !eligible || saving) return
     setSaving(true)
     setError(null)
     try {
@@ -134,6 +147,12 @@ export function CreateCareerScreen({
         <div className="crumb">CREATE A NEW CAREER</div>
         {error ? <p className="error">{error}</p> : null}
         {step === 'path' ? (
+          <>
+          <button type="button" className="tour-cta" onClick={underdog}>
+            <span><small>ROAD TO CHAMPION  /  PRESET</small><strong>Underdog run</strong></span>
+            <span>North America &nbsp; · &nbsp; 68 OVR &nbsp; · &nbsp; Quick &nbsp; · &nbsp; Ultimate</span>
+            <b>Choose team →</b>
+          </button>
           <div className="choice-row">
             <button
               type="button"
@@ -162,12 +181,12 @@ export function CreateCareerScreen({
                 <ul>
                   <li>You play. You do not move club cash.</li>
                   <li>You can upload your own portrait.</li>
-                  <li>Imported players stay on their own roster slots.</li>
+                  <li>Start alongside two teammates. The third stays on the roster.</li>
                 </ul>
               </span>
               <img src={crlMarkUrl} alt="" />
             </button>
-          </div>
+          </div></>
         ) : null}
         {step === 'role' ? (
           <div className="choice-row three">
@@ -254,7 +273,7 @@ export function CreateCareerScreen({
                     </div>
                   ))
                 )}
-                <p className="money-note">Those numbers are RL center estimates, not official Rocket League ratings. Your created player keeps the rating you choose.</p>
+                <p className="money-note">Those numbers are RL center estimates, not official Rocket League ratings. Player careers start in the third slot.</p>
               </section>
               <section>
                 <h3>Source status</h3>
@@ -267,9 +286,10 @@ export function CreateCareerScreen({
               <p className="money-note">
                 Career-start cash {formatMoney(STARTING_TEAM_CASH_CENTS)} and transfer budget{' '}
                 {formatMoney(STARTING_TRANSFER_BUDGET_CENTS)} are the same for every new career. They are not an
-                official club valuation. Budget and cash stay separate after the CEO system is added.
+                official club valuation. Cash and budget are tracked separately.
               </p>
-              <button type="button" className="primary" onClick={() => setStep('details')}>
+              {!eligible && <p>Preview only. A complete roster and a regional opponent are required.</p>}
+              <button type="button" className="primary" disabled={!eligible} onClick={() => setStep('details')}>
                 Take the job at {team.team}
               </button>
             </div>
@@ -284,6 +304,7 @@ export function CreateCareerScreen({
             }}
           >
             <h2>{team.team}</h2>
+            <div className="tour-summary">{team.region} · {isPlayerRole(role) ? rating + ' OVR · ' : ''}{SERIES_LABEL[seriesLength].title} · {DIFFICULTY_LABEL[difficulty].title}</div>
             <label htmlFor="character-name">Your name</label>
             <input id="character-name" value={characterName} onChange={(event) => setCharacterName(event.target.value)} />
             <label htmlFor="country">Your country</label>
@@ -325,7 +346,7 @@ export function CreateCareerScreen({
                 onClick={() => setSeriesLength(item)}
               >
                 {SERIES_LABEL[item].title}
-                <small>{SERIES_LABEL[item].detail}. Saved with the career. Match formats are not simulated yet.</small>
+                <small>{SERIES_LABEL[item].detail}. Each game in a series counts toward player stats.</small>
               </button>
             ))}
             <p className="field-label">Difficulty</p>
@@ -338,7 +359,7 @@ export function CreateCareerScreen({
                 onClick={() => setDifficulty(item)}
               >
                 {DIFFICULTY_LABEL[item].title}
-                <small>{DIFFICULTY_LABEL[item].detail} Saved for the future simulator. No bot is launched here.</small>
+                <small>{DIFFICULTY_LABEL[item].detail} Affects simulations. Offline games use four built-in bot levels.</small>
               </button>
             ))}
             <button className="primary" type="submit" disabled={saving} style={{ width: '100%', marginTop: 18 }}>

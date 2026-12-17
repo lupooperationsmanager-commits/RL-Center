@@ -91,3 +91,9 @@ The Electron main process starts the loopback bridge on port 27401 and writes th
 RLBot v5 is the chosen target and is still described as pre-release at https://wiki.rlbot.org/v5/framework/v5/. Career difficulty maps to the documented Psyonix skills Beginner, Rookie, Pro, and Allstar. The match plan is not launched, and it does not force a decal.
 
 Play Match stays disabled. The plugin install plan copies nothing. `docs/WINDOWS_INTEGRATION.md` is the Windows check list. Steam, Epic, Rocket League, BakkesMod, the DLL, RLBot, replays, LAN, and the installer remain NOT VERIFIED.
+
+## 2026-12-17 | Windows playtest
+
+Added the Underdog run preset, starting slot, game history by series, reversible feed muting, fixture selection by club, offline practice and a supervised RLBot v5 request path. Schema 10 adds tour flags, archived fixtures and per-game scores without recalculating old results. Reworked plugin session IDs and round handling. Windows builds now stage Electron, data and the optional DLL, open a fresh profile, and target both portable and NSIS packages. See docs/PLAYTEST.md.
+
+The local suite passed 42 tests including ten season rollovers. Windows evidence belongs to the matching Actions run. Steam, Epic, BakkesMod loading, controller behavior, 3v3 play, real score capture, installation and removal still require a live PC check. This branch is for testing.

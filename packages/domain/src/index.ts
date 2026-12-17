@@ -39,9 +39,9 @@ export const ROLE_LABEL: Record<CareerRole, string> = {
 }
 
 export const SERIES_LABEL: Record<SeriesLength, { title: string; detail: string }> = {
-  quick: { title: 'Quick', detail: 'Shortest sessions' },
-  shortened: { title: 'Shortened', detail: 'Current lengths' },
-  authentic: { title: 'Authentic', detail: 'RLCS 2026 lengths' },
+  quick: { title: 'Quick', detail: 'One game per group match, then best of 3' },
+  shortened: { title: 'Shortened', detail: 'Best of 3 groups, best of 5 playoffs' },
+  authentic: { title: 'Authentic', detail: 'Best of 5 groups, best of 7 playoffs' },
 }
 
 export const DIFFICULTY_LABEL: Record<Difficulty, { title: string; detail: string }> = {

@@ -901,7 +901,9 @@ describe('careers and ledger', () => {
     if (process.platform === 'win32') {
       const played = acceptPluginEvent(db, career.id, script, connectionToken, sealMatchWitness(matchToken))
       expect(played.resultSource).toBe('rocket_league')
-      expect(() => acceptPluginEvent(db, career.id, script, connectionToken, sealMatchWitness(matchToken))).toThrow(/No scheduled match/)
+      expect(listFixtures(db,career.id).some(f => f.round === 'final' && f.status === 'scheduled')).toBe(true)
+      expect(() => acceptPluginEvent(db, career.id, script, connectionToken, sealMatchWitness(matchToken))).toThrow(/different match/)
+      expect(listPeople(db,career.id).filter(p=>p.starterSlot!==null).every(p=>p.games===1)).toBe(true)
     } else {
       expect(() => acceptPluginEvent(db, career.id, script, connectionToken, sealMatchWitness(matchToken))).toThrow(/not Windows/)
       expect(listFixtures(db, career.id).find((item) => item.id === fixture.id)?.yourScore).toBeNull()

@@ -1,6 +1,8 @@
+import { formatFor, addGame, decideGame, gamesFor, type Game } from './series'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import {
+  teamChemistry, moraleAdjustedChemistry,
   ATTRIBUTE_KEYS,
   CAREER_REFERENCE_DAY,
   PLAYSTYLES,
@@ -134,8 +136,17 @@ type CareerRow = {
 
 export function openDatabase(filename: string): DatabaseSync {
   const db = new DatabaseSync(filename)
-  db.exec('PRAGMA foreign_keys = ON;')
-  migrate(db)
+  db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
+  // One migration transaction prevents partially upgraded saves and repeated disk syncs.
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    migrate(db)
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    db.close()
+    throw error
+  }
   return db
 }
 
@@ -461,6 +472,13 @@ function migrate(db: DatabaseSync): void {
   if (!version8) {
     db.prepare('INSERT INTO schema_migrations (version) VALUES (8)').run()
   }
+  ensureColumn(db, 'careers', 'tour', 'ALTER TABLE careers ADD COLUMN tour INTEGER NOT NULL DEFAULT 0')
+  ensureColumn(db, 'fixtures', 'archived_season', 'ALTER TABLE fixtures ADD COLUMN archived_season TEXT')
+  db.exec(`CREATE TABLE IF NOT EXISTS series_games (
+    fixture_id TEXT NOT NULL REFERENCES fixtures(id) ON DELETE CASCADE,
+    game_number INTEGER NOT NULL, us INTEGER NOT NULL, them INTEGER NOT NULL, source TEXT NOT NULL,
+    PRIMARY KEY(fixture_id,game_number)
+  )`)
   const version9 = db.prepare('SELECT version FROM schema_migrations WHERE version = 9').get()
   if (!version9) {
     db.prepare('INSERT INTO schema_migrations (version) VALUES (9)').run()
@@ -486,6 +504,7 @@ function migrate(db: DatabaseSync): void {
   ensureColumn(db, 'fixtures', 'result_source', 'ALTER TABLE fixtures ADD COLUMN result_source TEXT')
   ensureColumn(db, 'car_presets', 'decal', "ALTER TABLE car_presets ADD COLUMN decal TEXT NOT NULL DEFAULT ''")
   repairFinanceAccounts(db)
+  db.exec('INSERT OR IGNORE INTO schema_migrations (version) VALUES (10)')
 }
 
 function ensureColumn(db: DatabaseSync, table: string, column: string, statement: string): void {
@@ -551,7 +570,7 @@ export function createCareer(
   team: RosterTeam,
   nowIso = new Date().toISOString(),
   otherTeams: Array<{ team: string; teamId: string; hasPlayers?: boolean }> = [],
-  options: { openingCashCents?: number; blueprints?: PlayerBlueprint[] } = {},
+  options: { openingCashCents?: number; blueprints?: PlayerBlueprint[]; tour?: boolean } = {},
 ): CareerRecord {
   const parsed = parseCreateCareer(input)
   if (parsed.teamId !== team.teamId || parsed.sheet !== team.sheet) {
@@ -627,6 +646,16 @@ export function createCareer(
       opponent: otherTeams.find((item) => item.hasPlayers !== false) ?? null,
       blueprints: options.blueprints ?? [],
     })
+    if (options.tour) {
+      if (team.players.length < 3 || !otherTeams.some(t=>t.hasPlayers !== false)) throw new Error('Choose a roster with three players and a regional opponent.')
+      db.prepare('UPDATE careers SET tour = 1 WHERE id = ?').run(id)
+      if (isPlayerRole(parsed.role)) {
+        if (team.players.some(name=>name.toLowerCase()===parsed.characterName.toLowerCase())) throw new Error('Choose a unique player name.')
+        const created = listPeople(db,id).find(p=>p.kind==='created')
+        if (!created) throw new Error('Created player missing.')
+        setStarter(db,id,created.id,2)
+      }
+    }
     ensureCompetition(db, id, otherTeams)
     ensureSeason(db, id)
     db.exec('COMMIT')
@@ -790,6 +819,8 @@ export type FixtureRecord = {
   yourScore: number | null
   opponentScore: number | null
   resultSource: string | null
+  bestOf: number
+  games: Game[]
 }
 
 export type NotificationRecord = {
@@ -1060,9 +1091,13 @@ export function setStarter(db: DatabaseSync, careerId: string, personId: string,
   } else if (!canEditLineup(career.role)) {
     throw new Error('This role can view the squad but cannot change the lineup.')
   }
+  if (![0,1,2].includes(slot) || person.kind === 'staff') throw new Error('Choose a valid roster slot.')
+  const current = listPeople(db,careerId).find(p=>p.starterSlot===slot)
   db.prepare('UPDATE people SET starter_slot = NULL WHERE career_id = ? AND starter_slot = ?').run(careerId, slot)
-  db.prepare('UPDATE people SET starter_slot = NULL WHERE id = ? AND starter_slot IS NOT NULL').run(personId)
   db.prepare('UPDATE people SET starter_slot = ? WHERE id = ?').run(slot, personId)
+  if (current && current.id !== personId && person.starterSlot !== null) {
+    db.prepare('UPDATE people SET starter_slot = ? WHERE id = ?').run(person.starterSlot, current.id)
+  }
   const updated = getPerson(db, careerId, personId)
   if (!updated) throw new Error('Player was not found.')
   return updated
@@ -1105,7 +1140,8 @@ export function setPortraitPath(db: DatabaseSync, careerId: string, personId: st
 }
 
 export function listFixtures(db: DatabaseSync, careerId: string): FixtureRecord[] {
-  const rows = db.prepare('SELECT * FROM fixtures WHERE career_id = ? ORDER BY match_day').all(careerId) as Array<{
+  const tour = db.prepare('SELECT series_length FROM careers WHERE id=? AND tour=1').get(careerId) as {series_length: SeriesLength} | undefined
+  const rows = db.prepare('SELECT * FROM fixtures WHERE career_id = ? AND archived_season IS NULL ORDER BY match_day, rowid').all(careerId) as Array<{
     id: string
     career_id: string
     match_day: string
@@ -1132,6 +1168,8 @@ export function listFixtures(db: DatabaseSync, careerId: string): FixtureRecord[
     yourScore: row.your_score,
     opponentScore: row.opponent_score,
     resultSource: row.result_source ?? null,
+    bestOf: tour ? formatFor(tour.series_length, row.round ?? 'group') : 1,
+    games: gamesFor(db,row.id),
   }))
 }
 
@@ -1157,7 +1195,39 @@ function userPlays(fixture: FixtureRecord, career: CareerRecord): boolean {
   return home === career.teamId || fixture.opponentTeamId === career.teamId
 }
 
+function finalizeSeries(db: DatabaseSync, career: CareerRecord, fixture: FixtureRecord, result: ReturnType<typeof addGame>) {
+  if (!result.finished) return
+  if (result.us > result.them) developStarters(db,career.id)
+  settleKind(db,career,'training',()=>false)
+  settlePlayingTime(db,career)
+  const label = result.source === 'rocket_league' ? 'Rocket League' : result.source === 'mixed' ? 'Mixed series' : 'Simulation'
+  const headline = label + ' · ' + career.teamName + ' ' + result.left + '–' + result.right + ' ' + fixture.opponentName
+  const body = result.games.map((g,i)=>'G' + (i+1) + '  ' + g.us + '–' + g.them + (g.source==='simulated'?' SIM':' RL')).join('   /   ')
+  recordMatch(db,career.id,career.teamId,career.teamName,fixture.opponentTeamId,fixture.opponentName,result.left,result.right)
+  recordEvent(db,{careerId:career.id,kind:result.source==='rocket_league'?'rocket_league':'match',subjectId:fixture.id,headline,body,createdOn:career.currentDay,key:'match:'+fixture.id})
+  db.prepare('INSERT INTO notifications (id,career_id,body,created_on,kind) VALUES (?,?,?,?,?)').run(randomUUID(),career.id,headline,career.currentDay,'in_universe_generated')
+}
+
+function matchDay(db: DatabaseSync, career: CareerRecord, fixture: FixtureRecord) {
+  if (career.currentDay >= fixture.matchDay || !db.prepare('SELECT id FROM careers WHERE id=? AND tour=1').get(career.id)) return
+  db.prepare('UPDATE careers SET current_day=?,updated_at=? WHERE id=?').run(fixture.matchDay,new Date().toISOString(),career.id)
+  settleDueUnlocked(db,career.id)
+  career.currentDay = fixture.matchDay
+}
+
 export function simulateNextFixture(db: DatabaseSync, careerId: string): FixtureRecord {
+  db.exec('SAVEPOINT simulate_next')
+  try {
+    const result = simulateUnlocked(db,careerId)
+    db.exec('RELEASE simulate_next')
+    return result
+  } catch (e) {
+    db.exec('ROLLBACK TO simulate_next; RELEASE simulate_next')
+    throw e
+  }
+}
+
+function simulateUnlocked(db: DatabaseSync, careerId: string): FixtureRecord {
   const career = getCareer(db, careerId)
   if (!career) throw new Error('Career was not found.')
   const scheduled = listFixtures(db, careerId).filter((item) => item.status === 'scheduled')
@@ -1168,6 +1238,7 @@ export function simulateNextFixture(db: DatabaseSync, careerId: string): Fixture
     if (earlier.id === fixture.id) break
     if (!userPlays(earlier, career)) resolveNeutral(db, career, earlier)
   }
+  matchDay(db,career,fixture)
   if (userPlays(fixture, career)) resolveUserMatch(db, career, fixture)
   else resolveNeutral(db, career, fixture)
   advanceBracket(db, career)
@@ -1209,6 +1280,24 @@ function resolveUserMatch(db: DatabaseSync, career: CareerRecord, fixture: Fixtu
   const yourOvr = starters.length
     ? Math.round(starters.reduce((sum, person) => sum + person.ovr, 0) / starters.length)
     : 60
+  if (db.prepare('SELECT id FROM careers WHERE id=? AND tour=1').get(career.id)) {
+    const chemistry = moraleAdjustedChemistry(teamChemistry(starters.map(p=>p.playstyle)),starters.map(p=>p.morale)) ?? 70
+    const difficulty = {beginner:-22,amateur:-14,semi_pro:-7,professional:0,world_class:3,legendary:6,ultimate:9}[career.difficulty]
+    const edge = yourOvr + Math.round((chemistry - 70) / 6) - estimateOvr(fixture.opponentName) - difficulty
+    const pace = career.tactic === 'aggressive' ? 1.3 : career.tactic === 'defensive' ? 0.75 : 1
+    let number = fixture.games.length
+    for (; number < fixture.bestOf; number++) {
+      const seed = career.id + ':' + fixture.id + ':' + number
+      const game = decideGame(seed, edge, pace)
+      const series = addGame(db,fixture.id,game,fixture.bestOf)
+      awardUserStats(db,starters,game.us,game.them,seed,game.us > game.them)
+      if (series.finished) {
+        finalizeSeries(db,career,fixture,series)
+        return
+      }
+    }
+    throw new Error('The series has no remaining game.')
+  }
   const score = simulateScore(yourOvr, estimateOvr(fixture.opponentName), `${career.id}:${fixture.id}`)
   db.prepare(`UPDATE fixtures SET status = 'simulated', your_score = ?, opponent_score = ?, result_source = 'simulated' WHERE id = ?`).run(
     score.yours,
@@ -1242,9 +1331,17 @@ function resolveUserMatch(db: DatabaseSync, career: CareerRecord, fixture: Fixtu
 }
 
 function resolveNeutral(db: DatabaseSync, career: CareerRecord, fixture: FixtureRecord): void {
+  matchDay(db,career,fixture)
   const homeName = fixture.homeTeamName ?? 'Home'
   const score = simulateScore(estimateOvr(homeName), estimateOvr(fixture.opponentName), `${career.id}:${fixture.id}`)
-  const homeScore = score.yours >= score.opponent ? score.yours : score.yours + 1
+  let homeScore = score.yours === score.opponent ? score.yours + 1 : score.yours
+  if (fixture.bestOf > 1) {
+    for (let i=0;i<fixture.bestOf;i++) {
+      const game = decideGame(fixture.id + ':' + i,estimateOvr(homeName)-estimateOvr(fixture.opponentName))
+      const series = addGame(db,fixture.id,game,fixture.bestOf)
+      if (series.finished) {homeScore=series.left;score.opponent=series.right;break}
+    }
+  }
   db.prepare(`UPDATE fixtures SET status = 'simulated', your_score = ?, opponent_score = ?, result_source = 'simulated' WHERE id = ?`).run(
     homeScore,
     score.opponent,
@@ -1745,10 +1842,10 @@ function crownChampion(db: DatabaseSync, career: CareerRecord, season: SeasonRec
     ).run(career.currentDay, career.id)
     settleDueUnlocked(db, career.id)
   }
-  const roster = listPeople(db, career.id)
+  const roster = winner.id === career.teamId ? listPeople(db, career.id)
     .filter((person) => person.starterSlot !== null)
     .map((person) => person.displayName)
-    .join(', ')
+    .join(', ') : ''
   db.prepare('INSERT INTO notifications (id, career_id, body, created_on, kind) VALUES (?, ?, ?, ?, ?)').run(
     randomUUID(),
     career.id,
@@ -1760,6 +1857,18 @@ function crownChampion(db: DatabaseSync, career: CareerRecord, season: SeasonRec
 }
 
 export function rolloverSeason(db: DatabaseSync, careerId: string): SeasonRecord {
+  db.exec('SAVEPOINT roll_season')
+  try {
+    const next = rolloverUnlocked(db,careerId)
+    db.exec('RELEASE roll_season')
+    return next
+  } catch (error) {
+    db.exec('ROLLBACK TO roll_season; RELEASE roll_season')
+    throw error
+  }
+}
+
+function rolloverUnlocked(db: DatabaseSync, careerId: string): SeasonRecord {
   const career = getCareer(db, careerId)
   if (!career) throw new Error('Career was not found.')
   const season = listSeasons(db, careerId).find((item) => item.status === 'active')
@@ -1797,6 +1906,7 @@ export function rolloverSeason(db: DatabaseSync, careerId: string): SeasonRecord
   const opponents = listFixtures(db, careerId).filter(
     (fixture) => fixture.round === 'group' && (fixture.homeTeamId === null || fixture.homeTeamId === career.teamId),
   )
+  db.prepare('UPDATE fixtures SET archived_season=? WHERE career_id=? AND archived_season IS NULL').run(season.id,careerId)
   const seen = new Set<string>()
   let day = addDays(career.currentDay, 3)
   for (const fixture of opponents) {
@@ -3634,11 +3744,8 @@ export function acceptPluginEvent(db: DatabaseSync, careerId: string, messages: 
     if (expected.size !== received.size || [...expected].some((name) => !received.has(name))) {
       throw new Error('The result names a player who is not in the saved lineup. Nothing was written.')
     }
-    db.prepare(`UPDATE fixtures SET status = 'simulated', your_score = ?, opponent_score = ?, result_source = 'rocket_league' WHERE id = ?`).run(
-      outcome.yourScore,
-      outcome.opponentScore,
-      fixture.id,
-    )
+    matchDay(db,career,fixture)
+    const series = addGame(db,fixture.id,{us:outcome.yourScore,them:outcome.opponentScore,source:'rocket_league'},fixture.bestOf)
     const won = outcome.yourScore > outcome.opponentScore
     for (const line of outcome.players) {
       const person = starters.find((item) => item.displayName === line.name)
@@ -3647,18 +3754,10 @@ export function acceptPluginEvent(db: DatabaseSync, careerId: string, messages: 
         'UPDATE people SET games = games + 1, wins = wins + ?, goals = goals + ?, assists = assists + ?, saves = saves + ?, shots = shots + ? WHERE id = ?',
       ).run(won ? 1 : 0, line.goals, line.assists, line.saves, line.shots, person.id)
     }
-    recordMatch(db, career.id, career.teamId, career.teamName, fixture.opponentTeamId, fixture.opponentName, outcome.yourScore, outcome.opponentScore)
-    settleKind(db, career, 'training', () => false)
-    settlePlayingTime(db, career)
-    recordEvent(db, {
-      careerId: career.id,
-      kind: 'rocket_league',
-      subjectId: fixture.id,
-      headline: `Rocket League ${outcome.yourScore}-${outcome.opponentScore} against ${fixture.opponentName}`,
-      body: 'Verified local session after plugin authentication, match-start, and match-result. A DLL file was not the authorization.',
-      createdOn: career.currentDay,
-      key: `rocket:${fixture.id}`,
-    })
+    if (series.finished) {
+      finalizeSeries(db,career,fixture,series)
+      advanceBracket(db,career)
+    }
     db.exec('COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
