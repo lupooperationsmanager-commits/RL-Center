@@ -5,10 +5,11 @@ const root = path.resolve(__dirname,'../..')
 const out = path.join(root,'release','RL center')
 const app = path.join(out,'resources','app')
 const dist = path.dirname(require.resolve('electron/package.json',{paths:[path.join(root,'apps/desktop')]}))
-const runtime = path.join(dist,'dist')
-if (process.platform !== 'win32' || process.arch !== 'x64' || !fs.existsSync(path.join(runtime,'electron.exe'))) {
+const runtime = process.env.WINDOWS_ELECTRON_DIST || path.dirname(require(path.join(dist,'index.js')))
+if (process.arch !== 'x64' || !fs.existsSync(path.join(runtime,'electron.exe'))) {
   throw new Error('Build with 64-bit Node on Windows after npm ci and npm run build.')
 }
+if (require(path.join(dist,'package.json')).version !== fs.readFileSync(path.join(runtime,'version'),'utf8').trim()) throw new Error('Unexpected Electron runtime version.')
 if (fs.existsSync(out)) throw new Error('Move the previous release/RL center folder before packaging.')
 fs.mkdirSync(out,{recursive:true})
 fs.cpSync(runtime,out,{recursive:true})
@@ -35,7 +36,7 @@ const removal = []
 function addDir(dir) {
   for (const entry of fs.readdirSync(dir,{withFileTypes:true})) {
     const file = path.join(dir,entry.name)
-    const rel = path.relative(out,file)
+    const rel = path.relative(out,file).split(path.sep).join('\\')
     if (/[$"\r\n]/.test(rel)) throw new Error('Bad package filename')
     if (entry.isDirectory()) addDir(file)
     removal.push((entry.isDirectory()?'RMDir ':'Delete ')+'"$INSTDIR\\'+rel+'"')
