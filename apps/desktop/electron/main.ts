@@ -140,6 +140,26 @@ function createWindow(): void {
 
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show()
+    if (process.env.RL_CENTER_SMOKE === '1' && mainWindow) {
+      const window = mainWindow
+      void window.webContents.executeJavaScript(`new Promise((resolve,reject)=>{
+        let ticks=0
+        const timer=setInterval(()=>{
+          if (++ticks>100) {clearInterval(timer);reject(new Error('Menu timeout'));return}
+          const start=document.querySelector('.welcome')
+          if (start && start.querySelector('img')?.naturalWidth) start.click()
+          if (document.querySelector('.menu-row') && document.body.innerText.toLowerCase().includes('create a new career')) {
+            clearInterval(timer); resolve('Menu and logo loaded')
+          }
+        },150)
+      })`).then(async (result) => {
+        const image = await window.webContents.capturePage()
+        writeFileSync(path.join(userData,'menu.png'),image.toPNG())
+        writeFileSync(path.join(userData,'ready.txt'),String(result))
+        if (process.env.RUNNER_TEMP) writeFileSync(path.join(process.env.RUNNER_TEMP,'rl-center-menu.png'),image.toPNG())
+        app.quit()
+      }).catch(() => app.exit(2))
+    }
   })
 
   const devUrl = process.env.ELECTRON_RENDERER_URL
@@ -322,7 +342,7 @@ app.whenReady().then(() => {
   const db = openDatabase(databaseFile)
   let careerBridge: CareerBridge | null = null
   let bridgeError: string | null = null
-  const bridgeReady = startCareerBridge({
+  const bridgeReady = process.env.RL_CENTER_SMOKE === '1' ? Promise.resolve() : startCareerBridge({
     port: 27401,
     onTerminal: (event) => {
       try {

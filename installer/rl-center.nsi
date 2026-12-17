@@ -1,34 +1,33 @@
-; Unsigned NSIS script for RL center.
-; This file has not been compiled or installed on Windows.
-; It must not be described as a tested installer until that happens.
-; It does not reference or modify an RL Career Hub installation.
-
-!define PRODUCT_NAME "RL center"
-!define APP_ID "com.rlcenter.app"
+Unicode true
+Name "RL center"
 OutFile "RL-center-setup-unsigned.exe"
-InstallDir "$LOCALAPPDATA\RL center"
 RequestExecutionLevel user
-
-Page directory
+InstallDir "$LOCALAPPDATA\Programs\RL center"
+SetCompressor /SOLID lzma
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
-
 Section "Install"
+  SetShellVarContext current
   SetOutPath "$INSTDIR"
-  File /r "..\apps\desktop\dist\*.*"
-  File /r "..\apps\desktop\dist-electron\*.*"
-  CreateShortcut "$SMPROGRAMS\RL center.lnk" "$INSTDIR\RL center.exe"
-  CreateShortcut "$DESKTOP\RL center.lnk" "$INSTDIR\RL center.exe"
+  File /r "..\release\RL center\*"
+  CreateShortcut "$SMPROGRAMS\RL center.lnk" "$INSTDIR\RL center.exe" "" "$INSTDIR\RL center.ico"
+  CreateShortcut "$DESKTOP\RL center.lnk" "$INSTDIR\RL center.exe" "" "$INSTDIR\RL center.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayName" "${PRODUCT_NAME}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "UninstallString" "$INSTDIR\Uninstall.exe"
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "NoModify" 1
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.rlcenter.app" "DisplayName" "RL center"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.rlcenter.app" "DisplayIcon" "$INSTDIR\RL center.ico"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.rlcenter.app" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.rlcenter.app" "NoModify" 1
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.rlcenter.app" "NoRepair" 1
 SectionEnd
-
 Section "Uninstall"
+  SetShellVarContext current
+  StrCmp $INSTDIR "$LOCALAPPDATA\Programs\RL center" +2
+  Abort
   Delete "$SMPROGRAMS\RL center.lnk"
   Delete "$DESKTOP\RL center.lnk"
-  RMDir /r "$INSTDIR"
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
+  !include "remove-package.nsh"
+  Delete "$INSTDIR\Uninstall.exe"
+  RMDir "$INSTDIR"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\com.rlcenter.app"
 SectionEnd

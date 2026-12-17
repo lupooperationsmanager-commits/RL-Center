@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   plugin:
     name: Compile rlcenter_career.dll
@@ -27,7 +30,8 @@ jobs:
           path: native/rlcenter_career/build/Release/rlcenter_career.dll
 
   app:
-    name: Test and compile the Electron app
+    name: Test and package RL center
+    needs: plugin
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,4 +41,34 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: npm run build -w @rl-center/desktop
+      - uses: actions/download-artifact@v4
+        with:
+          name: rlcenter_career
+          path: native/rlcenter_career/build/Release
+      - run: npm run build
+      - run: node scripts/windows/portable.cjs
+      - name: Open the packaged app with a fresh profile
+        shell: pwsh
+        run: ./scripts/windows/smoke.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RL-center-Windows-x64
+          path: release/RL center/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RL-center-menu
+          path: ${{ runner.temp }}/rl-center-menu.png
+      - name: Compile per-user installer
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NSIS\makensis.exe'
+          if (!(Test-Path $compiler)) { choco install nsis --no-progress -y }
+          & $compiler 'installer\rl-center.nsi'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-FileHash installer/RL-center-setup-unsigned.exe -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RL-center-Setup
+          path: installer/RL-center-setup-unsigned.exe
+          if-no-files-found: error

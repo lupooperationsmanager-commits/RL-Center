@@ -8,3 +8,9 @@ apps/desktop/dist/
 apps/desktop/dist-electron/
 coverage/
 *.tsbuildinfo
+
+release/
+installer/remove-package.nsh
+installer/*-unsigned.exe
+native/rlcenter_career/build/
+__pycache__/
